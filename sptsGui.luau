@@ -336,8 +336,10 @@ local TRAINING = {
         { name = "Fire Bath", req = 1e4, mult = "x10", zone = C .. "BodyToughness.FirePart", warn = W .. "BodyToughness.FirePart",
           pos = V3(357, 264, -494),
           esp = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" },
-          thumb = { region = V3(355, 263, -500), size = V3(60, 14, 46),
-                    folders = { "Map.Training_Decorations", "Map.TrainingArea" } } },
+          thumb = { region = V3(355, 262, -497), size = V3(60, 14, 58),
+                    folders = { "Map.Training_Decorations", "Map.TrainingArea", "Map.WhiteLists.Misc.Floor.PortItems" },
+                    fakes = { { pos = V3(356, 261.6, -493), size = V3(21, 0.6, 15), color = Color3.fromRGB(255, 90, 20),
+                                tip = Color3.fromRGB(255, 220, 80), transparency = 0.3, flames = 26 } } } },
         { name = "Iceberg",   req = 1e5, mult = "x20", zone = C .. "BodyToughness.IcePart", warn = W .. "BodyToughness.IcePart",
           esp = { "Map.Training_Decorations.BodyToughness.IceMountain", C .. "BodyToughness.IcePart" },
           thumb = "Map.Training_Decorations.BodyToughness.IceMountain" },
@@ -351,7 +353,9 @@ local TRAINING = {
           thumb = "Map.Training_Decorations.BodyToughness.Volcano" },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
-          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-250, 285, 979), size = V3(26, 12, 18) } },
+          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-252, 285, 979), size = V3(30, 14, 22),
+                fakes = { { pos = V3(-250, 284.3, 979), size = V3(19, 0.6, 10), color = Color3.fromRGB(40, 255, 90),
+                            tip = Color3.fromRGB(200, 255, 140), transparency = 0.3, flames = 22 } } } },
         { name = "Green Acid",   req = 1e11, mult = "x40,000", zone = C .. "BodyToughness.AcidPart",
           warn = W .. "BodyToughness.AcidPart",
           esp = W .. "BodyToughness.AcidPart", thumb = { region = V3(-279, 281, 992), size = V3(38, 12, 24) } },
@@ -406,25 +410,25 @@ end
 local function resolveMany(src)
     local out = {}
     if type(src) == "table" and src.region then
-        -- a box of the map: every visible part in it (so a pool comes with its walls and floor)
-        local params = OverlapParams.new()
-        params.FilterType = Enum.RaycastFilterType.Include
-        local roots = {}
-        for _, f in ipairs(src.folders or { "Map" }) do
-            local inst = resolvePath(f)
-            if inst then table.insert(roots, inst) end
-        end
-        params.FilterDescendantsInstances = roots
-        params.MaxParts = 1500
+        -- a box of the map: every visible part in it (so a pool comes with its walls and floor).
+        -- Walks the folders by hand: a spatial query skips parts with CanQuery off, and the
+        -- pools themselves (acid, lava) are exactly those.
         local half = src.size / 2
-        for _, part in ipairs(workspace:GetPartBoundsInBox(CFrame.new(src.region), src.size, params)) do
-            -- only parts that sit inside the box: long walls, roofs and the ground that just
-            -- pass through it would fill the picture (that's what made the pools look cooked)
-            local d = part.Position - src.region
-            local inside = math.abs(d.X) <= half.X and math.abs(d.Y) <= half.Y and math.abs(d.Z) <= half.Z
-            local fits = part.Size.X <= src.size.X * 1.1 and part.Size.Y <= src.size.Y * 1.1 and part.Size.Z <= src.size.Z * 1.1
-            if part.Transparency < 0.95 and inside and fits then table.insert(out, part) end
-            if #out >= 700 then break end
+        for _, f in ipairs(src.folders or { "Map" }) do
+            local root = resolvePath(f)
+            for _, part in ipairs(root and root:GetDescendants() or {}) do
+                if part:IsA("BasePart") and part.Transparency < 0.95 then
+                    -- only parts that sit inside the box: long walls, roofs and the ground that
+                    -- just pass through it would fill the picture
+                    local d = part.Position - src.region
+                    if math.abs(d.X) <= half.X and math.abs(d.Y) <= half.Y and math.abs(d.Z) <= half.Z
+                        and part.Size.X <= src.size.X * 1.1 and part.Size.Y <= src.size.Y * 1.1
+                        and part.Size.Z <= src.size.Z * 1.1 then
+                        table.insert(out, part)
+                        if #out >= 700 then return out end
+                    end
+                end
+            end
         end
         return out
     end
@@ -625,7 +629,9 @@ local function tweenTo(part, targetCFrame, duration, easing)
         tw:Play()
     end
     local t0 = os.clock()
+    local gen = Live.travelGen
     while tw.PlaybackState == Enum.PlaybackState.Playing and os.clock() - t0 < duration + 1 do
+        if Live.travelGen ~= gen then tw:Cancel() break end -- a newer trip took over
         task.wait()
     end
     return tw
@@ -684,7 +690,9 @@ local function flyRoute(root, cf)
         local limit = os.clock() + (p - root.Position).Magnitude / flySpeed * 2 + 3
         local best, bestAt = math.huge, os.clock()
         keypress(0x57)                                  -- W
+        local myGen = Live.travelGen
         while root.Parent and flying() do
+            if Live.travelGen ~= myGen then break end
             local pos = root.Position
             local dist = (p - pos).Magnitude
             if dist <= stopAt then break end
@@ -702,6 +710,11 @@ local function flyRoute(root, cf)
     cam.CameraType = oldType
     if weight and weight > 0 then fire("EquipWeight_Request", weight) end
     return ok
+end
+
+Live.travelGen = 0
+function Live.cancelTravel()
+    Live.travelGen = Live.travelGen + 1
 end
 
 local function travelDelay()
@@ -732,17 +745,34 @@ end
 local travelling = false
 local function travelTo(cf, sliderValue)
     local root = getRoot()
-    if not root or travelling then return false end
+    if not root then return false end
+    if travelling then return false end
+    -- Live.cancelTravel() (switching what you farm, turning a farm off) stops this trip
+    -- straight away, wait included, instead of making you sit through it first.
+    local gen = Live.travelGen or 0
     cf = standOnGround(cf, root)
     travelling = true
-    travelDelay()
+    -- wait before moving, but give up straight away if another trip is asked for meanwhile
+    local d = math.max(tonumber(S.travelDelay) or 1.5, 0.5) * Random.new():NextNumber(0.7, 1.3)
+    local w0 = os.clock()
+    while os.clock() - w0 < d do
+        if Live.travelGen ~= gen then travelling = false; return false end
+        task.wait(0.05)
+    end
     root = getRoot()
     if not root then travelling = false; return false end
     Noclip.set("travel", true)
     local flew = S.travelStyle == "Fly" and flyRoute(root, cf)
-    if not flew then
+    if not flew and Live.travelGen == gen then
         root.Anchored = true
         tweenTo(root, cf, sliderDuration(sliderValue))
+    end
+    if Live.travelGen ~= gen then
+        -- replaced half way: stop here and let the new trip start from where you are
+        if root.Parent then root.Anchored = false end
+        Noclip.set("travel", false)
+        travelling = false
+        return false
     end
     if root.Parent then
         root.CFrame = cf
@@ -1098,6 +1128,32 @@ local function setThumb(holder, source, forceVisible)
                 inst.Archivable = false
             end
             if c then c.Parent = clone end
+        end
+        -- fire / glow is particles in the game, which previews can't draw: stand-in neon shapes
+        if type(source) == "table" and source.fakes then
+            for fi, f in ipairs(source.fakes) do
+                local glow = Instance.new("Part")
+                glow.Anchored, glow.CanCollide = true, false
+                glow.Material = Enum.Material.Neon
+                glow.Color, glow.Transparency = f.color, f.transparency or 0.35
+                glow.Size, glow.CFrame = f.size, CFrame.new(f.pos)
+                glow.Parent = clone
+                local rnd = Random.new(fi * 7919)
+                for _ = 1, f.flames or 0 do
+                    local fl = Instance.new("Part")
+                    fl.Anchored, fl.CanCollide = true, false
+                    fl.Material = Enum.Material.Neon
+                    fl.Shape = Enum.PartType.Ball
+                    local h = rnd:NextNumber(1.2, 3.2)
+                    fl.Size = Vector3.new(h * 0.7, h, h * 0.7)
+                    fl.Color = f.color:Lerp(f.tip or Color3.new(1, 1, 0.6), rnd:NextNumber(0, 0.8))
+                    fl.Transparency = rnd:NextNumber(0.15, 0.45)
+                    fl.CFrame = CFrame.new(f.pos + Vector3.new(
+                        rnd:NextNumber(-f.size.X / 2, f.size.X / 2) * 0.9, f.size.Y / 2 + h / 2 - 0.3,
+                        rnd:NextNumber(-f.size.Z / 2, f.size.Z / 2) * 0.9))
+                    fl.Parent = clone
+                end
+            end
         end
         local hasPart = false
         for _, d in ipairs(clone:GetDescendants()) do
@@ -2763,6 +2819,7 @@ local farmStatusLbl, questStatusLbl
 do (function()
     local c2 = Card(secFarm, "Stat Autofarm")
     Toggle(c2, { title = "Enabled", flag = "farmOn", callback = function(v)
+        if not v then Live.cancelTravel() end
         S.farmOn = v
         if not v then
             Guide.clear()
@@ -2770,7 +2827,10 @@ do (function()
         end
     end })
     Cycle(c2, { title = "Stat", values = { "Fist Strength", "Body Toughness", "Psychic Power", "Movement Speed", "Jump Force", "Fist + Body (pool)" },
-        default = "Fist Strength", flag = "farmStat", callback = function(v) S.farmStat = v end })
+        default = "Fist Strength", flag = "farmStat", callback = function(v)
+            if S.farmStat ~= v then Live.cancelTravel() end -- go to the new spot straight away
+            S.farmStat = v
+        end })
     Cycle(c2, { title = "Travel", values = { "Tween", "Guide" }, default = "Tween", flag = "farmMode",
         callback = function(v)
             S.farmMode = v
