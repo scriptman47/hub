@@ -2236,8 +2236,7 @@ do (function()
     Toggle(c6, { title = "Collection rewards", flag = "claimCollection", callback = function(v) S.claimCollection = v end })
     Toggle(c6, { title = "NPC Index rewards", flag = "claimIndex", callback = function(v) S.claimIndex = v end })
     Toggle(c6, { title = "Auto Equip Best", flag = "equipBest", callback = function(v) S.equipBest = v end })
-    Label(c6, { text = "Rewards are claimed when their Claim button\nappears (every 3s). Equip Best presses the\ninventory's button every 30s.", color = THEME.sub,
-        size = 10, wrap = true, height = 44 })
+    Label(c6, { text = "Claims every 3s, Equip Best every 30s.", color = THEME.sub, size = 10 })
 end)() end
 
 -- ===== Teleports =====
