@@ -220,6 +220,62 @@ local function plrData()
     return type(d) == "table" and d or nil
 end
 
+-- The game's own training data (ReplicatedStorage.Modules.ClientDataStorage_Module, filled in
+-- by the server): every training area's requirements and gains, and the chain table. Using
+-- the live table means the exact numbers the game itself checks, not the wiki's.
+function Live.gameData()
+    local cds = Live.cds
+    if cds and cds.BT_Training then return cds end
+    if os.clock() - (Live.cdsTried or -99) < 10 then return nil end
+    Live.cdsTried = os.clock()
+    -- the copy the game's scripts are using
+    if type(getgc) == "function" then
+        local ok, list = pcall(getgc, true)
+        if ok then
+            for _, v in ipairs(list) do
+                if type(v) == "table" and rawget(v, "BT_Training") ~= nil and rawget(v, "StatAbbreviations") ~= nil then
+                    Live.cds = v
+                    return v
+                end
+            end
+        end
+    end
+    local mods = ReplicatedStorage:FindFirstChild("Modules")
+    local mod = mods and mods:FindFirstChild("ClientDataStorage_Module")
+    if mod then
+        local ok, r = pcall(require, mod)
+        if ok and type(r) == "table" and r.BT_Training then Live.cds = r; return r end
+    end
+    return nil
+end
+
+-- Same check as the game's guide (canUseArea): the area's own requirements, and for Body
+-- Toughness either 2x the area's damage (no chain) or chain.AreaStartBT x 2.65^(area-1).
+function Live.btAreaReq(i, chain)
+    local cds = Live.gameData()
+    local list = cds and cds.BT_Training
+    local area = list and list[i]
+    if not area then return nil end
+    if chain and chain > 0 then
+        local w = cds.BT_Weight and cds.BT_Weight[chain]
+        return w and w.AreaStartBT and w.AreaStartBT * 2.65 ^ (i - 1) or nil
+    end
+    return (area.Damage or 0) * 2
+end
+function Live.areaOtherReqsMet(area, d)
+    local qn = d.QuestData and d.QuestData.MainQuest and (d.QuestData.MainQuest.No or 0) or 0
+    for k, v in pairs(area.Req or {}) do
+        if k ~= "BeInPart" then
+            if k == "MainQuest" then
+                if qn < v then return false end
+            elseif type(d[k]) ~= "number" or type(v) ~= "number" or d[k] < v then
+                return false
+            end
+        end
+    end
+    return true
+end
+
 local function readStat(key)
     local d = plrData()
     local v = d and tonumber(d[DATA_FIELDS[key]])
@@ -1959,10 +2015,27 @@ function Farm.nextGoal(key, value)
     if key == "FS" and S.useDumbbell then
         for i, req in ipairs(DUMBBELLS) do consider(req, "Dumbbell " .. i) end
     elseif key == "BT" and S.useChains then
-        for c, reqs in ipairs(CHAINS) do
-            for i, req in ipairs(reqs) do
-                local area = TRAINING_BY_KEY.BT.areas[i]
-                consider(req, "Chain " .. c .. (area and (" at " .. area.name) or ""))
+        local cds = Live.gameData()
+        if cds and cds.BT_Weight and cds.BT_Training then
+            -- the game's own chain requirements: AreaStartBT x 2.65^(area-1)
+            for c in ipairs(cds.BT_Weight) do
+                for i, a in ipairs(cds.BT_Training) do
+                    local part = a.Req and a.Req.BeInPart
+                    if typeof(part) == "Instance" then
+                        local name = "BT area " .. i
+                        for _, ar in ipairs(TRAINING_BY_KEY.BT.areas) do
+                            if ar.zone and resolvePath(ar.zone) == part then name = ar.name end
+                        end
+                        consider(Live.btAreaReq(i, c), "Chain " .. c .. " at " .. name)
+                    end
+                end
+            end
+        else
+            for c, reqs in ipairs(CHAINS) do
+                for i, req in ipairs(reqs) do
+                    local area = TRAINING_BY_KEY.BT.areas[i]
+                    consider(req, "Chain " .. c .. (area and (" at " .. area.name) or ""))
+                end
             end
         end
     elseif key == "MS" or key == "JF" then
@@ -3876,7 +3949,49 @@ local function farmPlan(key, value)
         end
     end
     if key == "BT" and S.useChains and hasTool("BTWeight") then
-        -- a heavier chain in the first pool beats a lighter chain in the last pool, so try the heaviest first
+        -- With the game's data: exactly what its own guide picks. Each pool gives Give without a
+        -- chain, and chain c in pool i gives GiveMulti x 2^(i-1) once BT >= AreaStartBT x 2.65^(i-1).
+        -- A chain is only used when it beats the best pool you can stand in without one.
+        local cds, d = Live.gameData(), plrData()
+        if cds and cds.BT_Training and cds.BT_Weight and d then
+            local base = 0
+            for i, a in ipairs(cds.BT_Training) do
+                local req = Live.btAreaReq(i, 0)
+                if a.Req and a.Req.BeInPart and req and value >= req * margin and Live.areaOtherReqsMet(a, d) then
+                    base = math.max(base, a.Give or 0)
+                end
+            end
+            local best, bestC, bestI = base, nil, nil
+            for c, w in ipairs(cds.BT_Weight) do
+                for i, a in ipairs(cds.BT_Training) do
+                    local req = Live.btAreaReq(i, c)
+                    local gain = (w.GiveMulti or 0) * 2 ^ (i - 1)
+                    if a.Req and typeof(a.Req.BeInPart) == "Instance" and req and value >= req
+                        and Live.areaOtherReqsMet(a, d) and gain > best then
+                        best, bestC, bestI = gain, c, i
+                    end
+                end
+            end
+            if not bestC then
+                -- no chain beats the pools yet: fall through to normal pool training below
+            else
+                local part = cds.BT_Training[bestI].Req.BeInPart
+                local mine
+                for _, ar in ipairs(TRAINING_BY_KEY.BT.areas) do
+                    if ar.zone and resolvePath(ar.zone) == part then mine = ar end
+                end
+                local name = mine and mine.name or ("BT area " .. bestI)
+                return {
+                    id = "chain" .. bestC .. ":" .. bestI, label = "Chain " .. bestC .. " at " .. name,
+                    area = mine, name = name, zone = part,
+                    cf = mine and areaCFrame(mine) or CFrame.new(part.Position),
+                    tool = "BTWeight", weight = { "BTWeight_Request", bestC },
+                }
+            end
+        end
+    end
+    if key == "BT" and S.useChains and hasTool("BTWeight") and not Live.gameData() then
+        -- fallback without the game's data: wiki table, heaviest chain first
         for c = #CHAINS, 1, -1 do
             for i = #CHAINS[c], 1, -1 do
                 if value >= CHAINS[c][i] * margin then
