@@ -353,7 +353,12 @@ local TRAINING = {
         { name = "Volcano",   req = 1e7, mult = "x100", zone = C .. "BodyToughness.LavaPart", warn = W .. "BodyToughness.LavaPart",
           pos = V3(-2011, 715, -1820),
           esp = "Map.Training_Decorations.BodyToughness.Volcano",
-          thumb = "Map.Training_Decorations.BodyToughness.Volcano" },
+          thumb = { "Map.Training_Decorations.BodyToughness.Volcano",
+                    fakes = { { pos = V3(-2047, 712, -1880), size = V3(120, 1, 112), color = Color3.fromRGB(255, 150, 30),
+                                tip = Color3.fromRGB(255, 235, 120), transparency = 0.15, flames = 0 } } },
+          -- card: side view from behind the volcano (town off to the side); focused: straight down on the top
+          view = { yaw = math.rad(-135), pitch = math.rad(14), spin = false },
+          focus = { pitch = math.rad(82), distScale = 0.28 } },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
           esp = W .. "BodyToughness.GreenFirePart", thumb = { W .. "BodyToughness.GreenFirePart",
@@ -1345,7 +1350,7 @@ track(RunService.RenderStepped:Connect(function(dt)
         local card = holder.Parent
         -- only spin previews on cards that are actually showing
         if not sp.dragging and sp.vp.Parent and card and card:IsA("GuiObject") and card.Visible then
-            sp.yaw = sp.yaw + dt * (UI.spinSpeed or 0.5)
+            if not sp.noSpin then sp.yaw = sp.yaw + dt * (UI.spinSpeed or 0.5) end
             updateSpinCam(sp)
         end
         local live = sp.live
@@ -1947,6 +1952,13 @@ local function Showcase(section, o)
         if ok then
             placeholder.Visible = false
             image.Visible = false
+            local sp = Spinners[holder]
+            if sp and o.view then
+                sp.yaw, sp.pitch = o.view.yaw or sp.yaw, o.view.pitch or sp.pitch
+                sp.noSpin = o.view.spin == false
+                sp.homeYaw, sp.homePitch = sp.yaw, sp.pitch
+                updateSpinCam(sp)
+            end
         end
         self.loaded = ok
         return ok
@@ -1986,6 +1998,7 @@ local function Showcase(section, o)
     end
     h.holder = holder
     h.focusArea = o.focusArea
+    h.focusPitch, h.focusDistScale = o.focusPitch, o.focusDistScale
     h.closeOnly = o.signsWhenClose
     if #h.signs > 0 or o.focusArea then UI.showcases = UI.showcases or {}; table.insert(UI.showcases, h) end
     return h
@@ -2050,14 +2063,20 @@ track(RunService.RenderStepped:Connect(function(dt)
             -- zoom in on where Teleport would take you while this card is the focused one
             if h.focusArea then
                 local area = h.focusArea()
-                local goalCenter, goalDist = sp.homeCenter, sp.homeDist
+                local goalCenter, goalDist, goalPitch = sp.homeCenter, sp.homeDist, sp.homePitch
                 if isFocus and area and area.pos then
                     goalCenter = area.pos + sp.offset
-                    goalDist = math.max(60, sp.homeDist * 0.22)
+                    goalDist = math.max(60, sp.homeDist * (h.focusDistScale or 0.22))
+                    goalPitch = h.focusPitch or goalPitch
                 end
                 local a = math.min(1, dt * 3)
                 sp.center = sp.center:Lerp(goalCenter, a)
                 sp.dist = sp.dist + (goalDist - sp.dist) * a
+                if goalPitch and not sp.dragging then sp.pitch = sp.pitch + (goalPitch - sp.pitch) * a end
+                -- a fixed (non-spinning) view goes back to its own angle when you leave the card
+                if sp.noSpin and not isFocus and sp.homeYaw and not sp.dragging then
+                    sp.yaw = sp.yaw + (sp.homeYaw - sp.yaw) * a
+                end
                 updateSpinCam(sp)
             end
             local size = h.holder.AbsoluteSize
@@ -3094,6 +3113,9 @@ for _, cat in ipairs(TRAINING) do
             placeholder = area.req and (cat.key .. " " .. formatNum(area.req)) or cat.key,
             thumb = area.thumb,
             signs = area.warn and { area.warn } or nil,
+            view = area.view,
+            focusArea = area.focus and function() return area end or nil,
+            focusPitch = area.focus and area.focus.pitch, focusDistScale = area.focus and area.focus.distScale,
             button = "Teleport",
             callback = function() goToArea(area) end,
         })
