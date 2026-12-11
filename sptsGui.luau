@@ -2076,6 +2076,7 @@ local function bindCharacter(character)
     Farm.weightSent = nil
     Live.invisible = false
     Live.auraToggles = 0 -- the aura shows again after respawning
+    Live.moveWeight = nil -- weights come off when you die; the weight loop puts it back on
     local humanoid = character:WaitForChild("Humanoid")
     local rootPart = character:WaitForChild("HumanoidRootPart")
     humanoid.Died:Connect(function()
