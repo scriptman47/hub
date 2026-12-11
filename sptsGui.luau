@@ -4252,6 +4252,17 @@ do (function()
         if os.clock() - othersAt > 30 then
             othersAt = os.clock()
             others = blank()
+            -- accounts on this PC from their files (up to date), everyone else (your friend's
+            -- accounts) from the shared GitHub board
+            local seen = {}
+            local function addTotals(t)
+                for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining" }) do
+                    others[f] = (others[f] or 0) + (tonumber(t[f]) or 0)
+                end
+                for k, v in pairs(type(t.gains) == "table" and t.gains or {}) do
+                    others.gains[k] = (others.gains[k] or 0) + (tonumber(v) or 0)
+                end
+            end
             pcall(function()
                 for _, path in ipairs(listfiles("SPTSGui")) do
                     local id = string.match(path, "stats_(%d+)%.json$")
@@ -4259,14 +4270,16 @@ do (function()
                         local ok, d = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
                         local t = ok and type(d) == "table" and d.total
                         if type(t) == "table" then
-                            for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining" }) do
-                                others[f] = (others[f] or 0) + (tonumber(t[f]) or 0)
-                            end
-                            for k, v in pairs(t.gains or {}) do others.gains[k] = (others.gains[k] or 0) + (tonumber(v) or 0) end
+                            seen[tonumber(id)] = true
+                            addTotals(t)
                         end
                     end
                 end
             end)
+            for id, p in pairs(Live.board and Live.board.players or {}) do
+                id = tonumber(id)
+                if id and id ~= player.UserId and not seen[id] and type(p) == "table" then addTotals(p) end
+            end
         end
         local out = blank()
         local mine = saved.total
@@ -4491,6 +4504,7 @@ do (function()
                         for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do now[k] = readStat(k) end
                         board.players[tostring(player.UserId)] = {
                             time = t.time, ticks = t.ticks, tokens = t.tokens, gained = gained, at = os.time(), now = now,
+                            gains = t.gains, deathsPlayer = t.deathsPlayer, deathsTraining = t.deathsTraining,
                         }
                     end
                     local file = enc64(crypt(HttpService:JSONEncode(board), tok))
