@@ -101,7 +101,7 @@ local S = {
     npcArea = nil, npcMode = "Melee", keyC = false, keyR = true, keyF = false, rspam = false, stayInvis = true,
     useDumbbell = true, useChains = true, retreatHp = 35, deathFactor = 1,
     antiAfk = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true, restoreLoadout = true,
-    questMain = false, questDaily = false, questWeekly = false, questBusy = false, questTrain = false,
+    flyMeditate = true, questMain = false, questDaily = false, questWeekly = false, questBusy = false, questTrain = false,
     shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
     openPack = 1, openAmount = 1, keepShards = "Off", skPunch = true, skBullet = true,
     claimCollection = false, claimIndex = false,
@@ -2144,6 +2144,12 @@ do (function()
     Button(c3, { title = "Clear Guide Arrow", callback = function() Guide.clear() end })
     Toggle(c3, { title = "Stay Invisible", default = true, flag = "farmInvis", callback = function(v) S.farmInvis = v end })
 
+    local cFly = Card(secFarm, "Fly + Meditate")
+    Toggle(cFly, { title = "Fly & meditate while training", default = true, flag = "flyMeditate",
+        callback = function(v) S.flyMeditate = v end })
+    Label(cFly, { text = "Needs flight (Sath quest 9 done, 10k JF).\nPP: meditates while flying. BT pools (until\nchains): flies in the pool and meditates too.",
+        color = THEME.sub, size = 10, wrap = true, height = 44 })
+
     local c4 = Card(secFarm, "Weights & Safety")
     Toggle(c4, { title = "Use Dumbbells (FS)", default = true, flag = "useDumbbell",
         callback = function(v) S.useDumbbell = v end })
@@ -3346,6 +3352,17 @@ local function hasTool(name)
     local bp = player:FindFirstChild("Backpack")
     return (char and char:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
 end
+-- Same checks the game's own jump handler makes before it lets you fly:
+-- Sath's main quest 9 done (quest no. 10+), 10k JF, 50 PP and Flight on in the game's settings.
+local function canFly()
+    local d = plrData()
+    if not d then return false end
+    local ok, r = pcall(function()
+        return d.QuestData.MainQuest.No >= 10 and (tonumber(d.JumpForce) or 0) >= 10000
+            and (tonumber(d.PsychicPower) or 0) >= 50 and d.Settings.ToggleFlight ~= false
+    end)
+    return ok and r == true
+end
 local function stowOtherTools(keep)
     local char, bp = player.Character, player:FindFirstChild("Backpack")
     if not char or not bp then return end
@@ -3434,6 +3451,13 @@ local function farmPlan(key, value)
         plan.tool, plan.click = "Fist Training", true
     elseif key == "PP" then
         plan.tool, plan.once = "Meditate", true
+        if S.flyMeditate and canFly() then plan.fly = true end
+    elseif key == "BT" and area and S.flyMeditate and canFly() then
+        -- BT pools need no tool, so fly in the pool and meditate for PP at the same time.
+        -- (Not with chains: that's a different tool and you can only hold one.)
+        plan.tool, plan.once, plan.fly = "Meditate", true, true
+        plan.id = plan.id .. ":pp"
+        plan.label = plan.label .. " + meditating (PP)"
     elseif not area then
         plan.tool, plan.click = "Push Up", true
     end
@@ -3510,6 +3534,21 @@ task.spawn(function()
                     if plan.weight and not plan.tool and Farm.weightSent ~= plan.id then
                         fire(plan.weight[1], plan.weight[2])
                         Farm.weightSent = plan.id
+                    end
+                    if S.farmTrain and plan.fly and not (gameG and gameG.Flying == true) then
+                        -- the game won't start flight with Meditate out, so put it away, then fly
+                        local char = player.Character
+                        local m = char and char:FindFirstChild("Meditate")
+                        if m and player:FindFirstChild("Backpack") then
+                            m.Parent = player.Backpack
+                            Farm.meditating = false
+                            task.wait(0.3)
+                        end
+                        if os.clock() - (Farm.lastFlyTry or 0) > 4 then
+                            Farm.lastFlyTry = os.clock()
+                            Farm.status = plan.label .. " (taking off)"
+                            startFlying()
+                        end
                     end
                     if S.farmTrain and plan.tool then
                         local tool, justEquipped = equipTool(plan.tool)
