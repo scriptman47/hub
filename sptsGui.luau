@@ -1868,14 +1868,33 @@ function Farm.duration(sec)
     local m = math.floor(sec / 60)
     if m < 60 then return m .. "m" end
     local h = math.floor(m / 60)
-    if h < 48 then return string.format("%dh %02dm", h, m % 60) end
+    if h < 10 then return string.format("%dh %02dm", h, m % 60) end
+    -- long waits: round to 10 minutes so small rate changes don't make it jump around
+    if h < 48 then return string.format("~%dh %02dm", h, math.floor(m % 60 / 10) * 10) end
     return string.format("%dd %dh", math.floor(h / 24), h % 24)
 end
 
 -- Token income: measured from your token count, or the wiki's base 500 per minute until
 -- there's enough data (no tokens in the Safe Zone).
+-- Smoothed rate: ticks don't arrive perfectly evenly, so the raw rate wobbles a few %.
+-- An average over ~1-2 minutes keeps the estimate steady but still follows real changes
+-- (a new dumbbell or area resets it straight away because the rate jumps a lot).
+Farm.smoothed = {}
+function Farm.smoothRate(key)
+    local raw = Live.rate(key)
+    if not raw or raw <= 0 then Farm.smoothed[key] = nil; return raw end
+    local cur = Farm.smoothed[key]
+    if not cur or raw > cur * 1.5 or raw < cur / 1.5 then
+        cur = raw
+    else
+        cur = cur * 0.97 + raw * 0.03 -- updated every 0.5s
+    end
+    Farm.smoothed[key] = cur
+    return cur
+end
+
 function Farm.tokensFor(sec)
-    local perSec = Live.rate("TK")
+    local perSec = Farm.smoothed.TK or Live.rate("TK")
     if not perSec or perSec <= 0 then perSec = 500 / 60 end
     return perSec * sec
 end
@@ -1883,7 +1902,9 @@ end
 -- Text for the bottom bar: "Dumbbell 4 in 2h 05m (+65K tokens)"
 function Farm.etaText(key, value, questStat, questMax)
     if not key or key == "FSBT" or not value then return nil end
-    local perSec, perTick, tickSec = Live.rate(key)
+    local _, perTick, tickSec = Live.rate(key)
+    local perSec = Farm.smoothRate(key)
+    Farm.smoothRate("TK")
     local lines = {}
     local function add(req, name)
         if not req then return end
