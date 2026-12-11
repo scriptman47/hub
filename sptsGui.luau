@@ -105,6 +105,14 @@ if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function"
                     if type(msg) == "table" and msg[1] == "ConcealRevealAura" then
                         Live.auraToggles = Live.auraToggles + 1
                     end
+                    -- The game's own anti-AFK: after 15 min with no keyboard / mouse input it asks
+                    -- the server to move you to a new server ("Rejoin_Request"). While you're
+                    -- farming in the background that throws you out of your spot, so it can be
+                    -- held back (the script's own anti-AFK keeps Roblox from kicking you instead).
+                    if type(msg) == "table" and msg[1] == "Rejoin_Request" and Live.blockGameRejoin ~= false then
+                        Live.blockedRejoins = (Live.blockedRejoins or 0) + 1
+                        return nil
+                    end
                 end
             end
             return old(self, ...)
@@ -4720,7 +4728,11 @@ do (function()
     Label(c2, { text = "Click a side card to jump to it", color = THEME.sub, size = 12 })
 
     local c4 = Card(secSettings, "Session")
-    Toggle(c4, { title = "Anti-AFK", default = true, flag = "antiAfk", callback = function(v) S.antiAfk = v end })
+    Toggle(c4, { title = "Anti-AFK (stay in server)", default = true, flag = "antiAfk", callback = function(v)
+        S.antiAfk = v
+        -- also stops the game's 15-minute idle rejoin, which would move you to another server
+        Live.blockGameRejoin = v
+    end })
     Toggle(c4, { title = "Reload after rejoin / hop", default = true, flag = "reloadOnRejoin",
         callback = function(v) S.reloadOnRejoin = v end })
     Toggle(c4, { title = "Return to last spot on join", default = true, flag = "returnSpot",
