@@ -194,13 +194,23 @@ task.spawn(function()
     end
     why = problem()
     if not why then return end
-    local ok, last = pcall(readfile, REJOIN_FILE)
-    if ok and tonumber(last) and os.time() - tonumber(last) < 120 then
-        warn("[SPTS] join looks broken (" .. why .. ") but already auto-rejoined recently")
+    local function note(msg)
+        warn("[SPTS] " .. msg)
+        pcall(appendfile, "SPTSGui/log_" .. player.UserId .. ".txt", os.date("%H:%M:%S") .. "  [rejoin] " .. msg .. "\n")
+    end
+    -- up to 3 automatic rejoins in 5 minutes (it can take a couple of tries), then stop
+    local recent = {}
+    local ok, raw = pcall(readfile, REJOIN_FILE)
+    for t in string.gmatch(ok and raw or "", "%d+") do
+        if os.time() - tonumber(t) < 300 then table.insert(recent, t) end
+    end
+    if #recent >= 3 then
+        note("join looks broken (" .. why .. ") but already rejoined 3 times in 5 min - giving up")
         return
     end
-    pcall(writefile, REJOIN_FILE, tostring(os.time()))
-    warn("[SPTS] join looks broken (" .. why .. ") - rejoining")
+    table.insert(recent, tostring(os.time()))
+    pcall(writefile, REJOIN_FILE, table.concat(recent, ","))
+    note("join looks broken (" .. why .. ") - rejoining (" .. #recent .. "/3)")
     pcall(function()
         game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
     end)
@@ -4865,6 +4875,7 @@ do (function()
         end)
     end)() end
 
+    UI.log("[startup] menus built")
     -- autoload first, THEN start autosaving, so the defaults never overwrite your saved settings
     task.defer(function()
         if autoOn then
