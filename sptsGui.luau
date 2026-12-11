@@ -533,8 +533,9 @@ local function sliderDuration(v)
     return 4 / (26 - math.clamp(tonumber(v) or 6, 6, 20))
 end
 
-local function tweenTo(part, targetCFrame, duration)
-    local tw = TweenService:Create(part, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { CFrame = targetCFrame })
+local function tweenTo(part, targetCFrame, duration, easing)
+    local tw = TweenService:Create(part, TweenInfo.new(duration, easing or Enum.EasingStyle.Linear,
+        Enum.EasingDirection.InOut), { CFrame = targetCFrame })
     tw:Play()
     for _ = 1, 3 do
         task.wait(duration / 12)
@@ -554,10 +555,16 @@ end
 -- at your real fly speed (from the game's data - fast with high JF and no leg weight). The
 -- movement weight is taken off for the trip and put back after. Without flight unlocked it
 -- falls back to the normal tween.
+-- where to fly first for spots that are hard to fly straight into
+local FLY_APPROACH = {
+    -- Psychic islands: fly up to underneath them, then hop in
+    { near = Vector3.new(-2600, 5500, -500), radius = 300, via = Vector3.new(-2552, 5325, -494) },
+}
 local function flyRoute(root, cf)
     local d = plrData()
     local flySpeed = d and tonumber(d.FlySpeed)
     if not (flySpeed and flySpeed > 0 and Live.canFly and Live.canFly()) then return false end
+    if type(keypress) ~= "function" or type(keyrelease) ~= "function" then return false end
     local weight = Live.moveWeight
     if weight and weight > 0 then
         fire("EquipWeight_Request", 0)
@@ -565,31 +572,56 @@ local function flyRoute(root, cf)
         d = plrData()
         flySpeed = (d and tonumber(d.FlySpeed)) or flySpeed
     end
-    if Live.startFlying then pcall(Live.startFlying) end
-    task.wait(0.3)
-    root.Anchored = true
-    local from, to = root.Position, cf.Position
-    local flat = Vector3.new(to.X - from.X, 0, to.Z - from.Z).Magnitude
-    local points = {}
-    if flat > 150 then
-        local cruise = math.max(from.Y, to.Y) + math.clamp(flat * 0.05, 40, 200)
-        table.insert(points, Vector3.new(from.X, cruise, from.Z))
-        table.insert(points, Vector3.new(to.X, cruise, to.Z))
+    local function flying() return gameG and gameG.Flying == true end
+    if not flying() and Live.startFlying then pcall(Live.startFlying) end
+    local t0 = os.clock()
+    while not flying() and os.clock() - t0 < 2 do task.wait(0.05) end
+    if not flying() then
+        if weight and weight > 0 then fire("EquipWeight_Request", weight) end
+        return false
     end
-    table.insert(points, to)
-    local pos = from
-    for i, p in ipairs(points) do
-        if not root.Parent then break end
-        local delta = p - pos
-        local flatDir = Vector3.new(delta.X, 0, delta.Z)
-        local goal = i == #points and cf
-            or (flatDir.Magnitude > 1 and CFrame.lookAt(p, p + flatDir))
-            or CFrame.new(p) * root.CFrame.Rotation
-        tweenTo(root, goal, math.max(0.1, delta.Magnitude / flySpeed))
-        pos = p
+
+    -- Real flight, the way the game does it: while flying, holding W moves you at your fly
+    -- speed in the direction the camera looks, and your character turns to face the camera.
+    -- So point the camera at the destination and hold W - the game's own flight does the rest.
+    root.Anchored = false
+    local cam = workspace.CurrentCamera
+    local oldType = cam.CameraType
+    cam.CameraType = Enum.CameraType.Scriptable
+    local to = cf.Position
+    local legs = {}
+    for _, ap in ipairs(FLY_APPROACH) do
+        if (to - ap.near).Magnitude < ap.radius and (root.Position - ap.near).Magnitude > ap.radius then
+            table.insert(legs, ap.via)
+            break
+        end
     end
+    table.insert(legs, to)
+
+    local ok = true
+    for i, p in ipairs(legs) do
+        local stopAt = math.max(4, flySpeed / 25)       -- about 2 frames of movement
+        local limit = os.clock() + (p - root.Position).Magnitude / flySpeed * 2 + 3
+        local best, bestAt = math.huge, os.clock()
+        keypress(0x57)                                  -- W
+        while root.Parent and flying() do
+            local pos = root.Position
+            local dist = (p - pos).Magnitude
+            if dist <= stopAt then break end
+            if dist < best - 1 then best, bestAt = dist, os.clock() end
+            if os.clock() > limit or os.clock() - bestAt > 1.5 then ok = false; break end -- stuck
+            local dir = (p - pos).Unit
+            -- camera a little behind and above you, looking at the destination
+            cam.CFrame = CFrame.lookAt(pos - dir * 14 + Vector3.new(0, 4, 0), p)
+            RunService.RenderStepped:Wait()
+        end
+        keyrelease(0x57)
+        if not ok or not root.Parent then break end
+        if i < #legs then task.wait(Random.new():NextNumber(0.15, 0.4)) end
+    end
+    cam.CameraType = oldType
     if weight and weight > 0 then fire("EquipWeight_Request", weight) end
-    return true
+    return ok
 end
 
 local function travelDelay()
