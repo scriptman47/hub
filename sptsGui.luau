@@ -48,18 +48,25 @@ end
 local Live = { invisible = nil, shards = nil, fsWeight = 0, btWeightValue = 0, moveWeight = nil, auraToggles = 0 }
 -- Conceal/Reveal Aura has no "state" message from the server, so count the toggles sent this
 -- life (yours and the script's): an odd count means the aura is hidden.
-if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+-- Only the game's own presses are watched (checkcaller skips calls made by executor scripts),
+-- the hook is a C closure, and the method name is read first: without that, other scripts'
+-- calls such as game:HttpGet could get mixed up (that broke Infinite Yield's loader).
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function"
+    and type(newcclosure) == "function" and type(checkcaller) == "function" then
     pcall(function()
         local old
-        old = hookmetamethod(game, "__namecall", function(self, ...)
-            if self == Remote and getnamecallmethod() == "FireServer" then
-                local msg = ...
-                if type(msg) == "table" and msg[1] == "ConcealRevealAura" then
-                    Live.auraToggles = Live.auraToggles + 1
+        old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+            if not checkcaller() then
+                local method = getnamecallmethod()
+                if method == "FireServer" and self == Remote then
+                    local msg = ...
+                    if type(msg) == "table" and msg[1] == "ConcealRevealAura" then
+                        Live.auraToggles = Live.auraToggles + 1
+                    end
                 end
             end
             return old(self, ...)
-        end)
+        end))
     end)
 end
 Remote.OnClientEvent:Connect(function(msg)
@@ -1834,6 +1841,7 @@ local function restoreLoadout(character, l)
     end
     if l.auraHidden and Live.auraToggles % 2 == 0 then
         fire("ConcealRevealAura") -- hide it again
+        Live.auraToggles = Live.auraToggles + 1 -- (the hook ignores the script's own calls)
     end
 end
 
