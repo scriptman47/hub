@@ -1874,8 +1874,6 @@ function Farm.duration(sec)
     return string.format("%dd %dh", math.floor(h / 24), h % 24)
 end
 
--- Token income: measured from your token count, or the wiki's base 500 per minute until
--- there's enough data (no tokens in the Safe Zone).
 -- Smoothed rate: ticks don't arrive perfectly evenly, so the raw rate wobbles a few %.
 -- An average over ~1-2 minutes keeps the estimate steady but still follows real changes
 -- (a new dumbbell or area resets it straight away because the rate jumps a lot).
@@ -1895,10 +1893,9 @@ end
 
 Farm.TICK = { FS = 0.75, BT = 1.25, PP = 1.5 }
 
+-- Passive tokens are a flat 500 per minute (none in the Safe Zone)
 function Farm.tokensFor(sec)
-    local perSec = Farm.smoothed.TK or Live.rate("TK")
-    if not perSec or perSec <= 0 then perSec = 500 / 60 end
-    return perSec * sec
+    return 500 / 60 * sec
 end
 
 -- Text for the bottom bar: "Dumbbell 4 in 2h 05m (+65K tokens)"
@@ -1913,7 +1910,6 @@ function Farm.etaText(key, value, questStat, questMax)
     if fixed and perTick and perTick > 0 and tickSec and tickSec < fixed * 1.3 then
         perSec, tickSec = perTick / fixed, fixed
     end
-    Farm.smoothRate("TK")
     local lines = {}
     local function add(req, name)
         if not req then return end
@@ -4389,16 +4385,6 @@ task.spawn(function()
         if diedWeightLbl then
             diedWeightLbl:Set("Now: " .. Loadout.describe(Loadout.current))
         end
-        pcall(function()
-            local d = plrData()
-            local tk = d and tonumber(d.Token)
-            if tk then
-                local list = Live.samples.TK
-                local last = list and list[#list]
-                -- only add a point when it changes, so the rate isn't flattened between payouts
-                if not last or last[2] ~= tk or os.clock() - last[1] > 20 then Live.push("TK", tk) end
-            end
-        end)
         local fkey = STAT_KEY_BY_NAME[S.farmStat]
         local eta
         if Farm.trainKey and S.farmOn then
