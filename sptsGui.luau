@@ -2319,7 +2319,7 @@ do (function()
     local c4 = Card(secDied, "Passive Training")
     Toggle(c4, { title = "Jump Power", default = true, flag = "OptJP", callback = function(v) S.jp = v end })
     Toggle(c4, { title = "Walk Speed", default = true, flag = "OptWS", callback = function(v) S.ws = v end })
-    Label(c4, { text = "Movement weight is equipped on respawn\nwhen either of these is on.", color = THEME.sub,
+    Label(c4, { text = "While either is on, your heaviest movement\nweight is worn (checked every 10s).", color = THEME.sub,
         size = 11, wrap = true, height = ITEM_H })
 end)() end
 
@@ -4524,6 +4524,22 @@ end)
 -- Character binding
 if player.Character then task.spawn(bindCharacter, player.Character) end
 track(player.CharacterAdded:Connect(bindCharacter))
+
+-- Movement weight: while passive JF or MS training is on, keep the heaviest weight your MS and
+-- JF allow on (re-checked every 10s, so a newly unlocked weight is put on by itself)
+task.spawn(function()
+    while not S.Unloaded do
+        if (S.jp or S.ws) and getRoot() then
+            local w = bestWeight()
+            if w and Live.moveWeight ~= w then
+                fire("EquipWeight_Request", w)
+                Live.moveWeight = w -- the server confirms with EquipWeight_Handler
+                UI.log("[weight] equipped movement weight " .. w)
+            end
+        end
+        task.wait(10)
+    end
+end)
 
 -- Passive JF / MS / fireball spam
 while not S.Unloaded do
