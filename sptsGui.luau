@@ -131,11 +131,11 @@ end)
 local S = {
     Unloaded = false,
     -- died tp
-    diedtp = false, tpSpeed = 6, autoInvis = false,
+    diedtp = false, tpSpeed = 20, autoInvis = false,
     fs = false, bt = false, pp = false, chains = false, dumbbell = false,
     jp = true, ws = true,
     -- autofarm
-    farmOn = false, farmStat = "Fist Strength", farmMode = "Tween", farmSpeed = 6, farmTrain = true,
+    farmOn = false, farmStat = "Fist Strength", farmMode = "Tween", farmSpeed = 20, farmTrain = true,
     -- npc
     npcArea = nil, npcMode = "Melee", keyC = false, keyR = true, keyF = false, rspam = false, stayInvis = true,
     useDumbbell = true, useChains = true, retreatHp = 35, deathFactor = 1,
@@ -336,7 +336,8 @@ local TRAINING = {
         { name = "Fire Bath", req = 1e4, mult = "x10", zone = C .. "BodyToughness.FirePart", warn = W .. "BodyToughness.FirePart",
           pos = V3(357, 264, -494),
           esp = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" },
-          thumb = { region = V3(356, 264, -496), size = V3(60, 16, 46) } },
+          thumb = { region = V3(355, 263, -500), size = V3(60, 14, 46),
+                    folders = { "Map.Training_Decorations", "Map.TrainingArea" } } },
         { name = "Iceberg",   req = 1e5, mult = "x20", zone = C .. "BodyToughness.IcePart", warn = W .. "BodyToughness.IcePart",
           esp = { "Map.Training_Decorations.BodyToughness.IceMountain", C .. "BodyToughness.IcePart" },
           thumb = "Map.Training_Decorations.BodyToughness.IceMountain" },
@@ -350,7 +351,7 @@ local TRAINING = {
           thumb = "Map.Training_Decorations.BodyToughness.Volcano" },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
-          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-251, 288, 979), size = V3(36, 18, 28) } },
+          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-250, 285, 979), size = V3(26, 12, 18) } },
         { name = "Green Acid",   req = 1e11, mult = "x40,000", zone = C .. "BodyToughness.AcidPart",
           warn = W .. "BodyToughness.AcidPart",
           esp = W .. "BodyToughness.AcidPart", thumb = { region = V3(-279, 281, 992), size = V3(38, 12, 24) } },
@@ -408,7 +409,12 @@ local function resolveMany(src)
         -- a box of the map: every visible part in it (so a pool comes with its walls and floor)
         local params = OverlapParams.new()
         params.FilterType = Enum.RaycastFilterType.Include
-        params.FilterDescendantsInstances = { workspace:FindFirstChild("Map") }
+        local roots = {}
+        for _, f in ipairs(src.folders or { "Map" }) do
+            local inst = resolvePath(f)
+            if inst then table.insert(roots, inst) end
+        end
+        params.FilterDescendantsInstances = roots
         params.MaxParts = 1500
         local half = src.size / 2
         for _, part in ipairs(workspace:GetPartBoundsInBox(CFrame.new(src.region), src.size, params)) do
@@ -699,7 +705,7 @@ local function flyRoute(root, cf)
 end
 
 local function travelDelay()
-    local d = tonumber(S.travelDelay) or 0
+    local d = math.max(tonumber(S.travelDelay) or 1.5, 0.5)
     if d > 0 then task.wait(d * Random.new():NextNumber(0.7, 1.3)) end
 end
 
@@ -1098,7 +1104,14 @@ local function setThumb(holder, source, forceVisible)
             if d:IsA("LuaSourceContainer") or d:IsA("Sound") then
                 d:Destroy()
             else
-                if d:IsA("BasePart") then hasPart = true end
+                if d:IsA("BasePart") then
+                    hasPart = true
+                    -- Glass / ForceField don't show up in a preview (the green acid vanished)
+                    if d.Material == Enum.Material.Glass or d.Material == Enum.Material.ForceField then
+                        d.Material = Enum.Material.SmoothPlastic
+                        d.Transparency = math.min(d.Transparency, 0.25)
+                    end
+                end
                 if forceVisible then
                     -- invisible players: make the copy solid again (but keep the root part hidden)
                     if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" and d.Transparency >= 0.3 then
@@ -2725,7 +2738,7 @@ local diedWeightLbl
 do (function()
     local c1 = Card(secDied, "Teleport on Death")
     Toggle(c1, { title = "Enabled", flag = "diedtp", callback = function(v) S.diedtp = v end })
-    Slider(c1, { title = "Speed (higher = slower)", min = 6, max = 20, default = 6, flag = "tpSpeed",
+    Slider(c1, { title = "Speed (higher = slower)", min = 6, max = 20, default = 20, flag = "tpSpeed",
         callback = function(v) S.tpSpeed = v end })
     Toggle(c1, { title = "Auto Invisible", flag = "autoInvis", callback = function(v) S.autoInvis = v end })
     Label(c1, { text = "Returns you to where you died", color = THEME.sub, size = 12 })
@@ -2763,7 +2776,7 @@ do (function()
             S.farmMode = v
             if v == "Tween" then Guide.clear() end
         end })
-    Slider(c2, { title = "Tween Speed (higher = slower)", min = 6, max = 20, default = 6, flag = "farmSpeed",
+    Slider(c2, { title = "Tween Speed (higher = slower)", min = 6, max = 20, default = 20, flag = "farmSpeed",
         callback = function(v) S.farmSpeed = v end })
 
     local c4b = Card(secFarm, "Body Toughness")
@@ -3719,9 +3732,10 @@ do (function()
     local cT = Card(secSettings, "Travel")
     Cycle(cT, { title = "Style", values = { "Tween", "Fly" }, default = "Tween", flag = "travelStyle",
         callback = function(v) S.travelStyle = v end })
-    Slider(cT, { title = "Wait before moving", min = 0, max = 50, step = 1, default = 0, flag = "travelWait",
-        format = function(v) return string.format("%.1fs", v / 10) end,
-        callback = function(v) S.travelDelay = v / 10 end })
+    -- never 0: leaving the instant you respawn / arrive is what got you detected
+    Slider(cT, { title = "Wait before moving", min = 5, max = 50, step = 1, default = 15, flag = "travelWait",
+        format = function(v) return string.format("%.1fs", math.max(v, 5) / 10) end,
+        callback = function(v) S.travelDelay = math.max(tonumber(v) or 15, 5) / 10 end })
     Label(cT, { text = "Fly: takes off with the game's flight and flies\nthere at your fly speed (weight off on the way).",
         color = THEME.sub, size = 10, wrap = true, height = 30 })
 
