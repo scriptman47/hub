@@ -4289,8 +4289,6 @@ do (function()
         for _, k in ipairs(KEYS) do out.gains[k] = (others.gains[k] or 0) + (mine.gains[k] or 0) end
         return out
     end
-    local cA = Card(secStats, "Time Training")
-    local gA = panel(cA, { "Session", "All time" })
     local lastToken
     local savedAt = os.clock()
     task.spawn(function()
@@ -4312,18 +4310,11 @@ do (function()
                 if lastToken and tk > lastToken then add("tokens", nil, tk - lastToken) end
                 lastToken = tk
             end
-            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cA.frame.Visible or cAll.frame.Visible then
+            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cAll.frame.Visible then
                 fill(gS, session)
                 fill(g24, last24())
                 fill(gT, saved.total)
                 fill(gAll, allAccounts())
-                gA.tiles.Session.Text = dur(session.time)
-                gA.tiles["All time"].Text = dur(saved.total.time)
-                for _, key in ipairs(KEYS) do
-                    local a, b2 = session.timeIn[key] or 0, saved.total.timeIn[key] or 0
-                    setChip(gA, key, b2 > 0 and (dur(a) .. " / " .. dur(b2)) or nil)
-                end
-                gA.deaths.Text = "training time: session / all time"
             end
             if os.clock() - savedAt > 30 then
                 savedAt = os.clock()
