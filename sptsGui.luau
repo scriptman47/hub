@@ -1893,6 +1893,8 @@ function Farm.smoothRate(key)
     return cur
 end
 
+Farm.TICK = { FS = 0.75, BT = 1.25, PP = 1.5 }
+
 function Farm.tokensFor(sec)
     local perSec = Farm.smoothed.TK or Live.rate("TK")
     if not perSec or perSec <= 0 then perSec = 500 / 60 end
@@ -1904,6 +1906,13 @@ function Farm.etaText(key, value, questStat, questMax)
     if not key or key == "FSBT" or not value then return nil end
     local _, perTick, tickSec = Live.rate(key)
     local perSec = Farm.smoothRate(key)
+    -- Known tick lengths: FS 0.75s, BT 1.25s, PP 1.5s. With those, time = (goal - now) /
+    -- gain per tick x tick length, which doesn't wobble. If the measured ticks are much slower
+    -- (dying / respawning, travelling), the measured rate is used since it includes that downtime.
+    local fixed = Farm.TICK[key]
+    if fixed and perTick and perTick > 0 and tickSec and tickSec < fixed * 1.3 then
+        perSec, tickSec = perTick / fixed, fixed
+    end
     Farm.smoothRate("TK")
     local lines = {}
     local function add(req, name)
@@ -1919,7 +1928,7 @@ function Farm.etaText(key, value, questStat, questMax)
     add(Farm.nextGoal(key, value))
     if #lines == 0 then return nil end
     if perTick then
-        table.insert(lines, string.format("+%s / tick, %.1fs per tick", formatNum(perTick), tickSec))
+        table.insert(lines, string.format("+%s / tick, %.2fs per tick", formatNum(perTick), tickSec))
     end
     return table.concat(lines, "\n")
 end
