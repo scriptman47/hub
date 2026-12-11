@@ -3239,6 +3239,15 @@ end)() end
 UI.rebuild()
 UI.setOpen(true)
 
+-- remember whether the panel was open (saved with the config), so a rejoin keeps it closed if it was
+Flags.uiOpen = {
+    Get = function() return UI.open end,
+    Set = function(_, v)
+        v = v ~= false
+        if v ~= UI.open then UI.setOpen(v) end
+    end,
+}
+
 -- remember which card you were looking at (saved with the config), so a rejoin opens on it
 Flags.uiCard = {
     Get = function()
