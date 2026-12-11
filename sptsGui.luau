@@ -336,7 +336,7 @@ local TRAINING = {
         { name = "Fire Bath", req = 1e4, mult = "x10", zone = C .. "BodyToughness.FirePart", warn = W .. "BodyToughness.FirePart",
           pos = V3(357, 264, -494),
           esp = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" },
-          thumb = { region = V3(356, 264, -496), size = V3(64, 26, 50) } },
+          thumb = { region = V3(356, 264, -496), size = V3(60, 16, 46) } },
         { name = "Iceberg",   req = 1e5, mult = "x20", zone = C .. "BodyToughness.IcePart", warn = W .. "BodyToughness.IcePart",
           esp = { "Map.Training_Decorations.BodyToughness.IceMountain", C .. "BodyToughness.IcePart" },
           thumb = "Map.Training_Decorations.BodyToughness.IceMountain" },
@@ -350,13 +350,13 @@ local TRAINING = {
           thumb = "Map.Training_Decorations.BodyToughness.Volcano" },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
-          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-251, 288, 979), size = V3(46, 30, 36) } },
+          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-251, 288, 979), size = V3(36, 18, 28) } },
         { name = "Green Acid",   req = 1e11, mult = "x40,000", zone = C .. "BodyToughness.AcidPart",
           warn = W .. "BodyToughness.AcidPart",
-          esp = W .. "BodyToughness.AcidPart", thumb = { region = V3(-279, 283, 992), size = V3(46, 22, 30) } },
+          esp = W .. "BodyToughness.AcidPart", thumb = { region = V3(-279, 281, 992), size = V3(38, 12, 24) } },
         { name = "Red Acid",     req = 1e13, mult = "x800,000", zone = C .. "BodyToughness.LavaPart2",
           warn = W .. "BodyToughness.LavaPart2",
-          esp = W .. "BodyToughness.LavaPart2", thumb = { region = V3(-279, 283, 1007), size = V3(46, 22, 30) } },
+          esp = W .. "BodyToughness.LavaPart2", thumb = { region = V3(-279, 281, 1007), size = V3(38, 12, 24) } },
     } },
     { key = "PP", name = "Psychic Power", areas = {
         { name = "Psychic 1M",    req = 1e6,    pos = V3(-2543, 5487, -538),
@@ -410,10 +410,14 @@ local function resolveMany(src)
         params.FilterType = Enum.RaycastFilterType.Include
         params.FilterDescendantsInstances = { workspace:FindFirstChild("Map") }
         params.MaxParts = 1500
-        local maxSize = math.max(src.size.X, src.size.Y, src.size.Z) * 2.5
+        local half = src.size / 2
         for _, part in ipairs(workspace:GetPartBoundsInBox(CFrame.new(src.region), src.size, params)) do
-            local big = math.max(part.Size.X, part.Size.Y, part.Size.Z) > maxSize
-            if part.Transparency < 0.95 and not big then table.insert(out, part) end
+            -- only parts that sit inside the box: long walls, roofs and the ground that just
+            -- pass through it would fill the picture (that's what made the pools look cooked)
+            local d = part.Position - src.region
+            local inside = math.abs(d.X) <= half.X and math.abs(d.Y) <= half.Y and math.abs(d.Z) <= half.Z
+            local fits = part.Size.X <= src.size.X * 1.1 and part.Size.Y <= src.size.Y * 1.1 and part.Size.Z <= src.size.Z * 1.1
+            if part.Transparency < 0.95 and inside and fits then table.insert(out, part) end
             if #out >= 700 then break end
         end
         return out
@@ -1141,7 +1145,27 @@ local function setThumb(holder, source, forceVisible)
             dist = (maxD / 2) / math.tan(math.rad(22.5)) + maxD * 0.25,
             yaw = math.rad(35), pitch = math.rad(18), dragging = false,
         }
+        if type(source) == "table" and source.region then sp.pitch = math.rad(38) end -- look down into pools
         sp.homeDist, sp.homeCenter = sp.dist, sp.center
+        -- player previews move with the real player (pose, animations, turning)
+        if #insts == 1 and insts[1]:IsA("Model") and insts[1]:FindFirstChildOfClass("Humanoid") then
+            local realRoot = insts[1]:FindFirstChild("HumanoidRootPart")
+            local realParts, cloneParts = {}, {}
+            for _, d in ipairs(insts[1]:GetDescendants()) do
+                if d:IsA("BasePart") then table.insert(realParts, d) end
+            end
+            for _, d in ipairs(clone:GetDescendants()) do
+                if d:IsA("BasePart") then table.insert(cloneParts, d) end
+            end
+            local cloneRoot = clone:FindFirstChild("HumanoidRootPart", true)
+            if realRoot and cloneRoot and #realParts == #cloneParts then
+                local pairsList = {}
+                for i, rp in ipairs(realParts) do
+                    if rp.Name == cloneParts[i].Name then table.insert(pairsList, { cloneParts[i], rp }) end
+                end
+                sp.live = { root = realRoot, rootPos = cloneRoot.Position, pairs = pairsList }
+            end
+        end
         Spinners[holder] = sp
         updateSpinCam(sp)
         vp.InputBegan:Connect(function(input)
@@ -1243,6 +1267,14 @@ track(RunService.RenderStepped:Connect(function(dt)
         if not sp.dragging and sp.vp.Parent and card and card:IsA("GuiObject") and card.Visible then
             sp.yaw = sp.yaw + dt * (UI.spinSpeed or 0.5)
             updateSpinCam(sp)
+        end
+        local live = sp.live
+        if live and card and card:IsA("GuiObject") and card.Visible and live.root.Parent then
+            local rootPos = live.root.Position
+            for _, pr in ipairs(live.pairs) do
+                local real = pr[2]
+                if real.Parent then pr[1].CFrame = (real.CFrame - rootPos) + live.rootPos end
+            end
         end
     end
 end))
