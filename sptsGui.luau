@@ -57,6 +57,7 @@ function Live.push(key, value)
     if not list then list = {}; Live.samples[key] = list end
     local now = os.clock()
     local last = list[#list]
+    if last and value > last[2] and Live.onGain then pcall(Live.onGain, key, value - last[2]) end
     if last and value < last[2] then table.clear(list) end -- reset / rebirth: start over
     -- exact gain of a single tick (two ticks in a row) = the wiki's multiplier x area x presence
     if last and value > last[2] and now - last[1] < 3 then
@@ -357,7 +358,7 @@ local TRAINING = {
                     fakes = { { pos = V3(-2047, 712, -1880), size = V3(120, 1, 112), color = Color3.fromRGB(255, 150, 30),
                                 tip = Color3.fromRGB(255, 235, 120), transparency = 0.15, flames = 0 } } },
           -- card: side view from behind the volcano (town off to the side); focused: straight down on the top
-          view = { yaw = math.rad(-135), pitch = math.rad(32), spin = false,
+          view = { yaw = math.rad(-135), pitch = math.rad(32), spin = true,
                    center = V3(-2030, 680, -1860), distScale = 0.55 },
           -- focused: down inside the crater, looking across the lava like standing at its edge
           focus = { pitch = math.rad(24), dist = 75, center = V3(-2047, 714, -1880) } },
@@ -3785,6 +3786,243 @@ do (function()
 end)() end
 
 -- ===== Settings =====
+-- ===== Player Watch (replaces the separate autowarn script) =====
+-- Threats: anyone on the game's leaderboards (the strongest players), anyone the game has
+-- marked for revenge (they killed you), and anyone who killed you this session.
+do (function()
+    local SOUND_ID = "rbxassetid://8011814794"
+    local boardNames, boardsAt = {}, -math.huge
+    local function refreshBoards()
+        if os.clock() - boardsAt < 30 then return end
+        boardsAt = os.clock()
+        table.clear(boardNames)
+        local boards = workspace:FindFirstChild("Leaderboards") or workspace:FindFirstChild("Leaderboards", true)
+        if not boards then return end
+        for _, d in ipairs(boards:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text ~= "" then boardNames[string.lower(d.Text)] = true end
+        end
+    end
+    local function onBoards(plr)
+        local n = string.lower(plr.Name)
+        for t in pairs(boardNames) do
+            if string.find(t, n, 1, true) then return true end
+        end
+        return false
+    end
+    local function threatReason(plr)
+        if plr == player then return nil end
+        if Live.marks and Live.marks[plr.UserId] then return "killed you (revenge)" end
+        if Live.kills and Live.kills[plr.UserId] then return "killed you this session" end
+        if S.watchBoards ~= false and onBoards(plr) then return "on the leaderboards" end
+        return nil
+    end
+    local function alertSound()
+        local snd = Instance.new("Sound")
+        snd.SoundId, snd.Volume = SOUND_ID, 0.5
+        snd.Parent = game:GetService("SoundService")
+        snd:Play()
+        game:GetService("Debris"):AddItem(snd, 5)
+    end
+
+    local c = Card(secPlayers, "Player Watch")
+    Toggle(c, { title = "Watch for threats", default = true, flag = "watchOn", callback = function(v) S.watchOn = v end })
+    Cycle(c, { title = "When one gets close", values = { "Alert", "Go invisible", "Server hop" }, default = "Alert",
+        flag = "watchAction", callback = function(v) S.watchAction = v end })
+    Slider(c, { title = "Close = within", min = 50, max = 600, step = 25, default = 250, flag = "watchDist",
+        format = function(v) return v .. " studs" end, callback = function(v) S.watchDist = v end })
+    local lbl = Label(c, { text = "Checking...", color = THEME.sub, size = 10, wrap = true, height = 30 })
+
+    local warnedJoin, lastAct = {}, {}
+    local function checkJoin(plr)
+        task.wait(4) -- give the leaderboards / kill log a moment
+        refreshBoards()
+        local why = S.watchOn ~= false and threatReason(plr)
+        if why and not warnedJoin[plr] then
+            warnedJoin[plr] = true
+            UI.notify(plr.DisplayName .. " joined - " .. why)
+            UI.log("[watch] " .. plr.Name .. " joined (" .. why .. ")")
+            alertSound()
+        end
+    end
+    track(Players.PlayerAdded:Connect(function(plr) task.spawn(checkJoin, plr) end))
+    track(Players.PlayerRemoving:Connect(function(plr) warnedJoin[plr], lastAct[plr] = nil, nil end))
+    task.spawn(function()
+        task.wait(8)
+        refreshBoards()
+        for _, plr in ipairs(Players:GetPlayers()) do
+            local why = plr ~= player and threatReason(plr)
+            if why then warnedJoin[plr] = true; UI.log("[watch] in server: " .. plr.Name .. " (" .. why .. ")") end
+        end
+        while not S.Unloaded do
+            refreshBoards()
+            local root = getRoot()
+            local names = {}
+            for _, plr in ipairs(Players:GetPlayers()) do
+                local why = threatReason(plr)
+                if why then
+                    table.insert(names, plr.DisplayName)
+                    local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+                    local close = root and r and (r.Position - root.Position).Magnitude <= (S.watchDist or 250)
+                    if S.watchOn ~= false and close and os.clock() - (lastAct[plr] or -999) > 20 then
+                        lastAct[plr] = os.clock()
+                        local act = S.watchAction or "Alert"
+                        UI.notify(plr.DisplayName .. " is close (" .. why .. ")")
+                        UI.log("[watch] " .. plr.Name .. " came close - " .. act)
+                        alertSound()
+                        if act == "Go invisible" and not Live.invisible then
+                            fire("Skill_Invisible")
+                        elseif act == "Server hop" and Live.serverHop then
+                            task.spawn(Live.serverHop)
+                        end
+                    end
+                end
+            end
+            lbl:Set(#names == 0 and "No threats in this server"
+                or ("Threats here: " .. table.concat(names, ", ")))
+            task.wait(0.5)
+        end
+    end)
+end)() end
+
+-- ===== Stats =====
+-- Counted from the game's own tick messages, saved per account, so "all time" means
+-- everything gained while this script was running, across sessions.
+local secStats = Section("Stats")
+do (function()
+    local KEYS = { "FS", "BT", "PP", "MS", "JF" }
+    local FILE = "SPTSGui/stats_" .. player.UserId .. ".json"
+    local function blank() return { time = 0, ticks = 0, tokens = 0, gains = {}, timeIn = {} } end
+    local session = blank()
+    local saved = { total = blank(), hours = {} }
+    pcall(function()
+        if isfile and isfile(FILE) then
+            local d = HttpService:JSONDecode(readfile(FILE))
+            if type(d) == "table" and type(d.total) == "table" then
+                saved = d
+                saved.hours = type(d.hours) == "table" and d.hours or {}
+                for k, v in pairs(blank()) do if saved.total[k] == nil then saved.total[k] = v end end
+            end
+        end
+    end)
+    local function bucket()
+        local h = tostring(math.floor(os.time() / 3600))
+        local b = saved.hours[h]
+        if not b then b = blank(); saved.hours[h] = b end
+        for k, v in pairs(blank()) do if b[k] == nil then b[k] = v end end
+        return b
+    end
+    local function add(field, key, amount)
+        for _, t in ipairs({ session, saved.total, bucket() }) do
+            if key then
+                t[field][key] = (t[field][key] or 0) + amount
+            else
+                t[field] = t[field] + amount
+            end
+        end
+    end
+    Live.onGain = function(key, delta)
+        add("ticks", nil, 1)
+        add("gains", key, delta)
+    end
+
+    local function dur(sec)
+        sec = math.floor(sec or 0)
+        local units = { { "y", 31536000 }, { "mo", 2592000 }, { "w", 604800 }, { "d", 86400 }, { "h", 3600 }, { "m", 60 }, { "s", 1 } }
+        local parts = {}
+        for _, u in ipairs(units) do
+            if sec >= u[2] then
+                table.insert(parts, math.floor(sec / u[2]) .. u[1])
+                sec = sec % u[2]
+            end
+            if #parts == 3 then break end
+        end
+        return #parts > 0 and table.concat(parts, " ") or "0s"
+    end
+    local function last24()
+        local out = blank()
+        local now = math.floor(os.time() / 3600)
+        for h, b in pairs(saved.hours) do
+            if now - (tonumber(h) or 0) < 24 then
+                out.time, out.ticks, out.tokens = out.time + (b.time or 0), out.ticks + (b.ticks or 0), out.tokens + (b.tokens or 0)
+                for k, v in pairs(b.gains or {}) do out.gains[k] = (out.gains[k] or 0) + v end
+                for k, v in pairs(b.timeIn or {}) do out.timeIn[k] = (out.timeIn[k] or 0) + v end
+            end
+        end
+        return out
+    end
+    local function summary(t)
+        local g = {}
+        for _, k in ipairs(KEYS) do
+            if (t.gains[k] or 0) > 0 then table.insert(g, k .. " +" .. formatNum(t.gains[k])) end
+        end
+        return string.format("Time: %s\nTicks: %s   Tokens: +%s\n%s", dur(t.time), formatNum(t.ticks),
+            formatNum(t.tokens), #g > 0 and table.concat(g, "  ") or "No stats gained yet")
+    end
+
+    local cS = Card(secStats, "This Session")
+    local lS = Label(cS, { text = "", size = 11, wrap = true, height = 140 })
+    local c24 = Card(secStats, "Past 24 Hours")
+    local l24 = Label(c24, { text = "", size = 11, wrap = true, height = 140 })
+    local cT = Card(secStats, "All Time (with script)")
+    local lT = Label(cT, { text = "", size = 11, wrap = true, height = 140 })
+    local cA = Card(secStats, "Time Training")
+    local lA = Label(cA, { text = "", size = 11, wrap = true, height = 140 })
+    local cN = Card(secStats, "Your Stats Now")
+    local lN = Label(cN, { text = "", size = 11, wrap = true, height = 140 })
+
+    local lastToken
+    local savedAt = os.clock()
+    task.spawn(function()
+        while not S.Unloaded do
+            task.wait(1)
+            add("time", nil, 1)
+            local k = S.farmOn and Live.trainKey
+            if k == "FSBT" then
+                add("timeIn", "FS", 1); add("timeIn", "BT", 1)
+            elseif k then
+                add("timeIn", k, 1)
+            end
+            -- passive MS / JF training counts too
+            if S.jp then add("timeIn", "JF", 1) end
+            if S.ws then add("timeIn", "MS", 1) end
+            local d = plrData()
+            local tk = d and tonumber(d.Token)
+            if tk then
+                if lastToken and tk > lastToken then add("tokens", nil, tk - lastToken) end
+                lastToken = tk
+            end
+            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cA.frame.Visible or cN.frame.Visible then
+                lS:Set(summary(session))
+                l24:Set(summary(last24()))
+                lT:Set(summary(saved.total))
+                local rows = { "session  /  all time" }
+                for _, key in ipairs(KEYS) do
+                    table.insert(rows, string.format("%s  %s  /  %s", key, dur(session.timeIn[key] or 0), dur(saved.total.timeIn[key] or 0)))
+                end
+                lA:Set(table.concat(rows, "\n"))
+                local now = {}
+                for _, key in ipairs(KEYS) do
+                    local v = readStat(key)
+                    table.insert(now, key .. "  " .. (v and formatNum(v) or "?"))
+                end
+                local tp = d and tonumber(d.TotalPower)
+                lN:Set((tp and ("TP  " .. formatNum(tp) .. "\n") or "") .. table.concat(now, "\n"))
+            end
+            if os.clock() - savedAt > 30 then
+                savedAt = os.clock()
+                local nowH = math.floor(os.time() / 3600)
+                for h in pairs(saved.hours) do
+                    if nowH - (tonumber(h) or 0) > 48 then saved.hours[h] = nil end
+                end
+                pcall(function()
+                    if makefolder and isfolder and not isfolder("SPTSGui") then makefolder("SPTSGui") end
+                    writefile(FILE, HttpService:JSONEncode(saved))
+                end)
+            end
+        end
+    end)
+end)() end
+
 local secSettings = Section("Settings")
 local CFG_DIR = "SPTSGui"
 -- one config per Roblox account, so two instances never overwrite each other
