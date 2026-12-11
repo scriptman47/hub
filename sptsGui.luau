@@ -23,6 +23,7 @@ end)() end
 
 local genv = (getgenv and getgenv()) or _G
 if genv.SPTSUnload then pcall(genv.SPTSUnload) end
+genv.SPTSLoading = true -- lets the rejoin reload see that auto-execute already started it
 
 ------------------------------------------------------------------------
 -- Services
@@ -3677,8 +3678,16 @@ end)
 -- When this client teleports (game rejoin, server hop), queue the script to run
 -- again in the new server. Needs the script file in the executor's workspace folder.
 local queueTp = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
-local RELOAD_CODE = string.format(
-    'if isfile and isfile(%q) then loadstring(readfile(%q))() end', RELOAD_FILE, RELOAD_FILE)
+-- skipped if auto-execute already started it; otherwise the saved file, or the GitHub copy
+local RELOAD_CODE = string.format([[
+task.wait(3)
+local g = (getgenv and getgenv()) or _G
+if g.SPTSUnload or g.SPTSLoading then return end
+if isfile and isfile(%q) then
+    loadstring(readfile(%q))()
+else
+    loadstring(game:HttpGet("https://raw.githubusercontent.com/scriptman47/hub/main/sptsGui.luau"))()
+end]], RELOAD_FILE, RELOAD_FILE)
 local queued = false
 local function queueReload()
     if queued or not queueTp or not S.reloadOnRejoin or S.Unloaded then return end
@@ -3694,8 +3703,6 @@ task.delay(4, function()
     if not S.reloadOnRejoin then return end
     if not queueTp then
         UI.notify("Executor has no queue_on_teleport - use auto-execute instead")
-    elseif not (canFS and isfile(RELOAD_FILE)) then
-        UI.notify("Reload file missing: save the script as workspace/" .. RELOAD_FILE)
     end
 end)
 
