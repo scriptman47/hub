@@ -685,10 +685,31 @@ local function travelDelay()
     if d > 0 then task.wait(d * Random.new():NextNumber(0.7, 1.3)) end
 end
 
+-- Never end up inside a floor: if solid ground is just under (or above) the spot's feet
+-- level, lift the spot so you stand on top of it.
+local function standOnGround(cf, root)
+    local char = root and root.Parent
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local standH = (hum and hum.HipHeight or 2) + (root and root.Size.Y / 2 or 1)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { char }
+    params.RespectCanCollide = true
+    local hit = workspace:Raycast(cf.Position + Vector3.new(0, 4, 0), Vector3.new(0, -4 - standH - 2, 0), params)
+    if hit then
+        local y = hit.Position.Y + standH + 0.2
+        if y > cf.Position.Y then
+            return cf + Vector3.new(0, y - cf.Position.Y, 0)
+        end
+    end
+    return cf
+end
+
 local travelling = false
 local function travelTo(cf, sliderValue)
     local root = getRoot()
     if not root or travelling then return false end
+    cf = standOnGround(cf, root)
     travelling = true
     travelDelay()
     root = getRoot()
