@@ -3267,7 +3267,12 @@ do (function()
             if p.atmo then
                 local a = Instance.new("Atmosphere")
                 a.Name = "SPTSAtmo"
-                a.Color, a.Decay, a.Density, a.Glare, a.Haze = p.atmo[1], p.atmo[2], p.atmo[3], p.atmo[4], p.atmo[5]
+                -- kept very thin: the map is huge and you often see it from far up, where a normal
+                -- density turns into a solid wall of fog. This is just enough to tint the horizon.
+                a.Color, a.Decay, a.Glare = p.atmo[1], p.atmo[2], p.atmo[4]
+                a.Density = math.min(0.06, p.atmo[3] * 0.15)
+                a.Haze = p.atmo[5] * 0.25
+                a.Offset = 0
                 a.Parent = Lighting
             end
             local cc = Instance.new("ColorCorrectionEffect")
