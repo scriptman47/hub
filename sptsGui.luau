@@ -359,7 +359,8 @@ local TRAINING = {
           -- card: side view from behind the volcano (town off to the side); focused: straight down on the top
           view = { yaw = math.rad(-135), pitch = math.rad(32), spin = false,
                    center = V3(-2030, 680, -1860), distScale = 0.55 },
-          focus = { pitch = math.rad(80), distScale = 0.5 } },
+          -- focused: down inside the crater, looking across the lava like standing at its edge
+          focus = { pitch = math.rad(24), dist = 75, center = V3(-2047, 714, -1880) } },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
           esp = W .. "BodyToughness.GreenFirePart", thumb = { W .. "BodyToughness.GreenFirePart",
@@ -2003,6 +2004,7 @@ local function Showcase(section, o)
     h.holder = holder
     h.focusArea = o.focusArea
     h.focusPitch, h.focusDistScale = o.focusPitch, o.focusDistScale
+    h.focusDist, h.focusCenter = o.focusDist, o.focusCenter
     h.closeOnly = o.signsWhenClose
     if #h.signs > 0 or o.focusArea then UI.showcases = UI.showcases or {}; table.insert(UI.showcases, h) end
     return h
@@ -2028,6 +2030,12 @@ function UI.refreshSign(sign)
             cl.ZIndex = 4
             if cl:IsA("TextLabel") then
                 cl.TextScaled = true
+                -- some signs use black text (fine on lava, unreadable on the dark card): lighten it
+                local c = cl.TextColor3
+                if c.R * 0.3 + c.G * 0.59 + c.B * 0.11 < 0.35 then
+                    cl.TextColor3 = Color3.fromRGB(255, 236, 200)
+                    cl.TextStrokeColor3 = Color3.new(0, 0, 0)
+                end
                 cl.TextStrokeTransparency = math.min(cl.TextStrokeTransparency, 0.3)
             end
             cl.Parent = sign.frame
@@ -2069,8 +2077,8 @@ track(RunService.RenderStepped:Connect(function(dt)
                 local area = h.focusArea()
                 local goalCenter, goalDist, goalPitch = sp.homeCenter, sp.homeDist, sp.homePitch
                 if isFocus and area and area.pos then
-                    goalCenter = area.pos + sp.offset
-                    goalDist = math.max(60, sp.homeDist * (h.focusDistScale or 0.22))
+                    goalCenter = (h.focusCenter or area.pos) + sp.offset
+                    goalDist = h.focusDist or math.max(60, sp.homeDist * (h.focusDistScale or 0.22))
                     goalPitch = h.focusPitch or goalPitch
                 end
                 local a = math.min(1, dt * 3)
@@ -3120,6 +3128,7 @@ for _, cat in ipairs(TRAINING) do
             view = area.view,
             focusArea = area.focus and function() return area end or nil,
             focusPitch = area.focus and area.focus.pitch, focusDistScale = area.focus and area.focus.distScale,
+            focusDist = area.focus and area.focus.dist, focusCenter = area.focus and area.focus.center,
             button = "Teleport",
             callback = function() goToArea(area) end,
         })
