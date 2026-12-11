@@ -94,7 +94,7 @@ local S = {
     npcArea = nil, npcMode = "Melee", keyC = false, keyR = true, keyF = false, rspam = false, stayInvis = true,
     useDumbbell = true, useChains = true, retreatHp = 35, deathFactor = 1,
     antiAfk = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true, restoreLoadout = true,
-    questMain = false, questDaily = false, questWeekly = false, questBusy = false,
+    questMain = false, questDaily = false, questWeekly = false, questBusy = false, questTrain = false,
     shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
     openPack = 1, openAmount = 1, keepShards = "Off", skPunch = true, skBullet = true,
     claimCollection = false, claimIndex = false,
@@ -2123,6 +2123,12 @@ do (function()
     Label(c4b, { text = "To death train with chains owned, turn\noff Use Chains on the card before.", color = THEME.sub,
         size = 10, wrap = true })
 
+    local c5b = Card(secFarm, "Main Quest Goal")
+    Toggle(c5b, { title = "Train for main quest", flag = "questTrain", callback = function(v) S.questTrain = v end })
+    UI.questGoalLbl = Label(c5b, { text = "", color = THEME.sub, size = 11 })
+    Label(c5b, { text = "While on (with Stat Autofarm enabled), it trains\nwhatever stat the main quest still needs, then\ngoes back to your chosen Stat when it's done.",
+        color = THEME.sub, size = 10, wrap = true, height = 44 })
+
     local c3 = Card(secFarm, "Autofarm Options")
     Toggle(c3, { title = "Auto Use Training Tool", default = true, flag = "farmTrain",
         callback = function(v) S.farmTrain = v end })
@@ -3297,6 +3303,36 @@ end
 do (function() -- (scoped: keeps these helpers out of the top-level local limit)
 -- Stat autofarm
 local TRAINING_TOOL_NAMES = { "Fist Training", "Fist Training2", "Push Up", "Meditate", "BTWeight" }
+
+-- Main quest goal: the first unfinished "Train <stat>" task on the main quest pages
+local QUEST_STATS = { "Fist Strength", "Body Toughness", "Psychic Power", "Movement Speed", "Jump Force" }
+local function mainQuestStat()
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local qf = sg and sg:FindFirstChild("MainQuestFrame")
+    if not qf then return nil end
+    local fallback
+    for _, f in ipairs(qf:GetChildren()) do
+        if string.match(f.Name, "^MaxFrame%d+$") then
+            local q, prog = f:FindFirstChild("QuestTxt"), f:FindFirstChild("ProgTxt")
+            if q and prog and q:IsA("TextLabel") and prog:IsA("TextLabel") then
+                local a, b = string.match(prog.Text, "^(.-)/(.*)$")
+                local cur, max = parseStat(a or ""), parseStat(b or "")
+                if cur and max and cur < max then
+                    for _, stat in ipairs(QUEST_STATS) do
+                        if string.find(q.Text, stat, 1, true) then
+                            -- pages still at 0 can be leftovers, so prefer ones already in progress
+                            if cur > 0 then return stat end
+                            fallback = fallback or stat
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return fallback
+end
+UI.mainQuestStat = mainQuestStat
 local function hasTool(name)
     local char = player.Character
     local bp = player:FindFirstChild("Backpack")
@@ -3400,7 +3436,13 @@ task.spawn(function()
     while not S.Unloaded do
         local waitTime = 0.25
         if S.farmOn then
-            local key = STAT_KEY_BY_NAME[S.farmStat]
+            local statName = S.farmStat
+            if S.questTrain then
+                -- follow the main quest: train whatever it still needs, else your chosen stat
+                local q = mainQuestStat()
+                if q then statName = q end
+            end
+            local key = STAT_KEY_BY_NAME[statName]
             local value = readStat(key == "FSBT" and "BT" or key)
             local root = getRoot()
             if not value then
@@ -4049,6 +4091,10 @@ task.spawn(function()
         local nxt = stats[fkey] and nextArea(fkey, stats[fkey])
         farmNextLbl:Set(nxt and string.format("Next: %s at %s", nxt.name, formatNum(nxt.req)) or "")
         farmStatusLbl:Set("Status: " .. Farm.status)
+        if UI.questGoalLbl and UI.mainQuestStat then
+            local q = UI.mainQuestStat()
+            UI.questGoalLbl:Set(q and ("Quest needs: " .. q) or "Quest needs: no training task")
+        end
         if Farm.status ~= Farm.lastLogged then
             Farm.lastLogged = Farm.status
             UI.log("[farm] " .. Farm.status)
