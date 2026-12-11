@@ -45,7 +45,23 @@ end
 
 -- The server tells us directly when invisibility starts/ends and when shards change
 -- (seen in the remote log), which is more reliable than reading parts or menu text.
-local Live = { invisible = nil, shards = nil, fsWeight = 0, btWeightValue = 0, moveWeight = nil }
+local Live = { invisible = nil, shards = nil, fsWeight = 0, btWeightValue = 0, moveWeight = nil, auraToggles = 0 }
+-- Conceal/Reveal Aura has no "state" message from the server, so count the toggles sent this
+-- life (yours and the script's): an odd count means the aura is hidden.
+if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+    pcall(function()
+        local old
+        old = hookmetamethod(game, "__namecall", function(self, ...)
+            if self == Remote and getnamecallmethod() == "FireServer" then
+                local msg = ...
+                if type(msg) == "table" and msg[1] == "ConcealRevealAura" then
+                    Live.auraToggles = Live.auraToggles + 1
+                end
+            end
+            return old(self, ...)
+        end)
+    end)
+end
 Remote.OnClientEvent:Connect(function(msg)
     if type(msg) ~= "table" then return end
     local name = msg[1]
@@ -548,7 +564,56 @@ local THEMES = {
         panelTop = RGB(34, 27, 52), panelBottom = RGB(13, 11, 20),
     },
 }
-local THEME_ORDER = { "Midnight", "Slate", "Ocean", "Crimson", "Violet" }
+THEMES.Emerald = {
+    bg = RGB(7, 14, 10), card = RGB(15, 30, 22), cardFocus = RGB(21, 42, 30),
+    item = RGB(25, 48, 35), itemHover = RGB(33, 62, 45), accent = RGB(60, 220, 130),
+    text = RGB(232, 245, 237), sub = RGB(132, 165, 146), off = RGB(44, 70, 55),
+    good = RGB(120, 230, 160), bad = RGB(243, 114, 112),
+    panelTop = RGB(20, 42, 30), panelBottom = RGB(8, 16, 11),
+}
+THEMES.Sunset = {
+    bg = RGB(16, 10, 8), card = RGB(36, 21, 16), cardFocus = RGB(50, 29, 21),
+    item = RGB(57, 33, 24), itemHover = RGB(73, 42, 31), accent = RGB(255, 140, 60),
+    text = RGB(250, 238, 230), sub = RGB(180, 148, 132), off = RGB(84, 56, 45),
+    good = RGB(115, 225, 144), bad = RGB(255, 96, 96),
+    panelTop = RGB(58, 28, 20), panelBottom = RGB(20, 10, 9),
+}
+THEMES.Rose = {
+    bg = RGB(15, 9, 13), card = RGB(33, 19, 29), cardFocus = RGB(46, 26, 40),
+    item = RGB(53, 30, 46), itemHover = RGB(68, 38, 59), accent = RGB(255, 120, 190),
+    text = RGB(248, 236, 244), sub = RGB(176, 142, 162), off = RGB(80, 52, 70),
+    good = RGB(116, 226, 145), bad = RGB(244, 115, 113),
+    panelTop = RGB(46, 24, 38), panelBottom = RGB(17, 10, 15),
+}
+THEMES.Gold = {
+    bg = RGB(13, 12, 8), card = RGB(29, 26, 16), cardFocus = RGB(41, 36, 21),
+    item = RGB(47, 42, 25), itemHover = RGB(61, 54, 32), accent = RGB(255, 200, 60),
+    text = RGB(247, 242, 228), sub = RGB(170, 160, 128), off = RGB(74, 66, 44),
+    good = RGB(117, 227, 146), bad = RGB(245, 116, 114),
+    panelTop = RGB(42, 36, 18), panelBottom = RGB(15, 13, 8),
+}
+THEMES.Ice = {
+    bg = RGB(8, 12, 18), card = RGB(18, 27, 40), cardFocus = RGB(25, 38, 56),
+    item = RGB(30, 45, 65), itemHover = RGB(39, 58, 83), accent = RGB(150, 220, 255),
+    text = RGB(238, 246, 252), sub = RGB(140, 160, 182), off = RGB(52, 68, 88),
+    good = RGB(118, 228, 147), bad = RGB(246, 117, 115),
+    panelTop = RGB(26, 40, 60), panelBottom = RGB(9, 13, 20),
+}
+THEMES.Mono = {
+    bg = RGB(10, 10, 10), card = RGB(24, 24, 24), cardFocus = RGB(34, 34, 34),
+    item = RGB(40, 40, 40), itemHover = RGB(52, 52, 52), accent = RGB(235, 235, 235),
+    text = RGB(250, 250, 250), sub = RGB(150, 150, 150), off = RGB(66, 66, 66),
+    good = RGB(119, 229, 148), bad = RGB(247, 118, 116),
+    panelTop = RGB(32, 32, 32), panelBottom = RGB(12, 12, 12),
+}
+THEMES.Toxic = {
+    bg = RGB(9, 13, 6), card = RGB(20, 28, 12), cardFocus = RGB(28, 40, 16),
+    item = RGB(33, 46, 19), itemHover = RGB(43, 60, 25), accent = RGB(170, 255, 40),
+    text = RGB(240, 250, 228), sub = RGB(150, 170, 122), off = RGB(58, 74, 40),
+    good = RGB(121, 231, 149), bad = RGB(248, 119, 117),
+    panelTop = RGB(30, 44, 14), panelBottom = RGB(10, 14, 6),
+}
+local THEME_ORDER = { "Midnight", "Slate", "Ocean", "Crimson", "Violet", "Emerald", "Sunset", "Rose", "Gold", "Ice", "Mono", "Toxic" }
 local THEME = {}
 for k, v in pairs(THEMES.Midnight) do THEME[k] = v end
 
@@ -1689,6 +1754,7 @@ local function sampleLoadout(character)
         moveWeight = Live.moveWeight,
         flying = g and g.Flying == true or false,
         meditating = g and g.Meditating == true or false,
+        auraHidden = Live.auraToggles % 2 == 1,
     }
 end
 
@@ -1697,44 +1763,56 @@ function Loadout.describe(l)
     return string.format("%s  |  Dumbbell %s  |  Chain %s  |  Weight %s%s",
         #l.tools > 0 and table.concat(l.tools, ", ") or "no tools",
         l.fsWeight > 0 and tostring(l.fsWeight) or "-", l.chain > 0 and tostring(l.chain) or "-",
-        l.moveWeight and tostring(l.moveWeight) or "-", l.flying and "  |  flying" or "")
+        l.moveWeight and tostring(l.moveWeight) or "-", (l.flying and "  |  flying" or "") .. (l.auraHidden and "  |  aura hidden" or ""))
 end
 
--- Start flying the way the game does: its own jump handler, pressed twice (jump, then fly in the air)
+-- Start flying the way the game does. Its jump handler only starts flight when you're in the
+-- air (Freefall) and your jump power isn't 0 (training tools set it to 0), so: jump first,
+-- wait for Freefall, then call the game's own onJumpRequest (or press Space as a fallback).
+local function findJumpHandler()
+    if type(getsenv) ~= "function" then return nil end
+    local ps = player:FindFirstChild("PlayerScripts")
+    for _, sc in ipairs(ps and ps:GetDescendants() or {}) do
+        if sc:IsA("LocalScript") then
+            local ok, fn = pcall(function()
+                local env = getsenv(sc)
+                return env and env.onJumpRequest
+            end)
+            if ok and type(fn) == "function" then return fn end
+        end
+    end
+    return nil
+end
+
 local function startFlying()
     local g = gameG
     local function flying() return g and g.Flying == true end
-    local handler
-    if type(getsenv) == "function" then
-        local ps = player:FindFirstChild("PlayerScripts")
-        for _, sc in ipairs(ps and ps:GetChildren() or {}) do
-            if sc:IsA("LocalScript") then
-                local ok, env = pcall(getsenv, sc)
-                if ok and type(env) == "table" and type(rawget(env, "onJumpRequest")) == "function" then
-                    handler = env.onJumpRequest
-                    break
-                end
-            end
-        end
-    end
-    for _ = 1, 3 do
-        if flying() then return true end
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum then return false end
+    local handler = findJumpHandler()
+    for attempt = 1, 4 do
+        if flying() then break end
+        if hum.JumpPower <= 0 then hum.JumpPower = 50 end
+        hum.PlatformStand = false
+        hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        local t0 = os.clock()
+        while hum:GetState() ~= Enum.HumanoidStateType.Freefall and os.clock() - t0 < 1 do task.wait() end
+        task.wait(0.1)
         if handler then
             pcall(handler)
-            task.wait(0.35)
-            pcall(handler)
         elseif type(keypress) == "function" then
-            keypress(0x20) task.wait(0.05) keyrelease(0x20)
-            task.wait(0.35)
             keypress(0x20) task.wait(0.05) keyrelease(0x20)
         end
         task.wait(0.4)
     end
+    UI.log("[fly] restore " .. (flying() and "worked" or "failed") .. (handler and " (game handler)" or " (space key)"))
     return flying()
 end
 
 local function restoreLoadout(character, l)
     if not l then return end
+    if l.flying then startFlying() end
     for _, name in ipairs(l.tools) do equipTool(name) end
     if table.find(l.tools, "Fist Training2") and l.fsWeight > 0 and waitForChildTimeout(character, "Fist Training2", 5) then
         task.wait(0.3)
@@ -1754,13 +1832,16 @@ local function restoreLoadout(character, l)
         local m = character:FindFirstChild("Meditate")
         if m then pcall(function() m:Activate() end) end
     end
-    if l.flying then startFlying() end
+    if l.auraHidden and Live.auraToggles % 2 == 0 then
+        fire("ConcealRevealAura") -- hide it again
+    end
 end
 
 local function bindCharacter(character)
     Farm.meditating = false
     Farm.weightSent = nil
     Live.invisible = false
+    Live.auraToggles = 0 -- the aura shows again after respawning
     local humanoid = character:WaitForChild("Humanoid")
     local rootPart = character:WaitForChild("HumanoidRootPart")
     humanoid.Died:Connect(function()
