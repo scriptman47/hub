@@ -673,6 +673,11 @@ local function flyRoute(root, cf)
         d = plrData()
         flySpeed = (d and tonumber(d.FlySpeed)) or flySpeed
     end
+    -- a flight that would take ages (slow fly speed, far away) isn't worth it: use the tween
+    if (cf.Position - root.Position).Magnitude / flySpeed > (S.maxFlyTime or 12) then
+        if weight and weight > 0 then fire("EquipWeight_Request", weight) end
+        return false
+    end
     local function flying() return gameG and gameG.Flying == true end
     if not flying() and Live.startFlying then pcall(Live.startFlying) end
     local t0 = os.clock()
@@ -758,7 +763,7 @@ local function standOnGround(cf, root)
 end
 
 local travelling = false
-local function travelTo(cf, sliderValue)
+local function travelTo(cf, sliderValue, quick)
     local root = getRoot()
     if not root then return false end
     if travelling then return false end
@@ -768,7 +773,10 @@ local function travelTo(cf, sliderValue)
     cf = standOnGround(cf, root)
     travelling = true
     -- wait before moving, but give up straight away if another trip is asked for meanwhile
-    local d = math.max(tonumber(S.travelDelay) or 1.5, 0.5) * Random.new():NextNumber(0.7, 1.3)
+    -- quick = moving on to another spot while alive (switching stat): a short pause like a
+    -- player deciding where to go. The full wait is for going back after dying.
+    local d = quick and Random.new():NextNumber(0.3, 0.8)
+        or math.max(tonumber(S.travelDelay) or 1.5, 0.5) * Random.new():NextNumber(0.7, 1.3)
     local w0 = os.clock()
     while os.clock() - w0 < d do
         if Live.travelGen ~= gen then travelling = false; return false end
@@ -2969,7 +2977,7 @@ local function goToArea(area)
         Guide.set("tp:" .. area.name, area.name, cf, area.esp, true)
         UI.notify("Follow the arrow to " .. area.name)
     else
-        task.spawn(travelTo, cf, S.farmSpeed)
+        task.spawn(travelTo, cf, S.farmSpeed, true)
     end
 end
 
@@ -3164,7 +3172,7 @@ do (function()
             Guide.set("plr:" .. plr.UserId, plr.DisplayName, cf, char, true)
             UI.notify("Follow the arrow to " .. plr.DisplayName)
         else
-            task.spawn(travelTo, cf, S.farmSpeed)
+            task.spawn(travelTo, cf, S.farmSpeed, true)
         end
     end
 
@@ -5032,7 +5040,7 @@ task.spawn(function()
                     if S.farmMode == "Tween" then
                         Guide.clear()
                         Farm.status = "Travelling to " .. plan.name
-                        travelTo(plan.cf, S.farmSpeed)
+                        travelTo(plan.cf, S.farmSpeed, true)
                     else
                         Farm.status = "Follow the arrow to " .. plan.name
                         Guide.set("farm:" .. plan.id, plan.name, plan.cf, plan.area and plan.area.esp, false)
