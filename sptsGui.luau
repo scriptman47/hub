@@ -2566,6 +2566,66 @@ local function restoreLoadout(character, l)
     end
 end
 
+-- The game's kill log (ReplicatedStorage.KillLogRemote): "Marks" = { [UserId] = mark } for the
+-- players marked for revenge, "Data" = the log rows (Id, N = name, T = time, F/P = revenge).
+task.spawn(function()
+    local klr = ReplicatedStorage:WaitForChild("KillLogRemote", 30)
+    if not klr then return end
+    Live.killLogRemote = klr
+    track(klr.OnClientEvent:Connect(function(kind, a)
+        if kind == "Marks" and type(a) == "table" then
+            local new = {}
+            for k, v in pairs(a) do
+                local id = tonumber(k)
+                if id then new[id] = v end
+            end
+            if Live.marks then
+                for id, v in pairs(new) do
+                    if Live.marks[id] ~= v then Live.markChanged = { id = id, t = os.clock() } end
+                end
+            end
+            Live.marks = new
+        elseif kind == "Data" and type(a) == "table" then
+            local best, bestT
+            for _, row in pairs(a) do
+                if type(row) == "table" and tonumber(row.Id) and ((tonumber(row.F) or 0) + (tonumber(row.P) or 0)) > 0 then
+                    local t = tonumber(row.T) or 0
+                    if not bestT or t > bestT then best, bestT = row, t end
+                end
+            end
+            if best then Live.logTop = { id = tonumber(best.Id), t = os.clock(), stamp = bestT } end
+        end
+    end))
+end)
+function Live.findKiller(deathTime)
+    local function fromMark()
+        local m = Live.markChanged
+        if m and m.t >= deathTime - 1 then return Players:GetPlayerByUserId(m.id) end
+    end
+    local plr = fromMark()
+    if plr then return plr end
+    -- ask the kill log, like opening the Defeat Log does
+    local klr = Live.killLogRemote
+    if not klr then return nil end
+    local asked = os.clock()
+    pcall(function() klr:FireServer("Get", nil) end)
+    while os.clock() - asked < 2.5 do
+        plr = fromMark()
+        if plr then return plr end
+        local top = Live.logTop
+        if top and top.t >= asked then
+            -- newest revenge entry, if it's recent (the log stamps are unix seconds)
+            local stamp = top.stamp and (top.stamp > 1e12 and top.stamp / 1000 or top.stamp) or 0
+            if stamp == 0 or math.abs(os.time() - stamp) < 120 then
+                return Players:GetPlayerByUserId(top.id)
+            end
+            return nil
+        end
+        task.wait(0.1)
+    end
+    return nil
+end
+
 local function bindCharacter(character)
     Farm.meditating = false
     Farm.weightSent = nil
@@ -2592,14 +2652,9 @@ local function bindCharacter(character)
                 end
             end
         end
-        Live.lastKiller = killer
-        if killer then
-            Live.kills = Live.kills or {}
-            local list = Live.kills[killer.UserId] or {}
-            table.insert(list, os.clock())
-            Live.kills[killer.UserId] = list
-            UI.log("[death] killed by / near " .. killer.Name)
-        end
+        Live.lastKiller = killer -- best guess; replaced by the game's own answer below
+        Live.deathTime = os.clock()
+        Live.killCounted = false
     end)
     task.spawn(function()
         while humanoid.Parent and humanoid.Health > 0 and not S.Unloaded do
@@ -2614,8 +2669,24 @@ local function bindCharacter(character)
     local snap = Loadout.atDeath
     local deathPos = lastDeathCFrame.Position
 
-    -- Killed by the same player 3 times in 10 minutes: hop to another server instead
+    -- Who killed you, from the game's own kill log (the "Revenge" list): it marks your killer
+    -- for revenge when you die. Falls back to the guess made when you died.
     local killer = Live.lastKiller
+    if Live.deathTime and not Live.killCounted then
+        Live.killCounted = true
+        local fromLog = Live.findKiller and Live.findKiller(Live.deathTime)
+        if fromLog then killer = fromLog end
+        Live.lastKiller = killer
+        if killer then
+            Live.kills = Live.kills or {}
+            local list = Live.kills[killer.UserId] or {}
+            table.insert(list, os.clock())
+            Live.kills[killer.UserId] = list
+            UI.log("[death] killed by " .. killer.Name .. (fromLog and " (kill log)" or " (closest player)"))
+        end
+    end
+
+    -- Killed by the same player 3 times in 10 minutes: hop to another server instead
     if killer and S.hopOnKills ~= false and Live.kills then
         local recent = 0
         for _, t in ipairs(Live.kills[killer.UserId] or {}) do
