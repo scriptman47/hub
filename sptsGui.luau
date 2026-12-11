@@ -2578,6 +2578,28 @@ local function bindCharacter(character)
         -- always remember where/how you died; Died TP and the autofarm both use it
         lastDeathCFrame = rootPart.CFrame
         Loadout.atDeath = Loadout.current
+        -- who killed you: the game's "creator" tag if it sets one, else the closest player
+        local killer
+        local tag = humanoid:FindFirstChild("creator")
+        if tag and tag:IsA("ObjectValue") and typeof(tag.Value) == "Instance" and tag.Value:IsA("Player") then
+            killer = tag.Value
+        else
+            local best = 40
+            for _, plr in ipairs(Players:GetPlayers()) do
+                local r = plr ~= player and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+                if r and (r.Position - rootPart.Position).Magnitude < best then
+                    best, killer = (r.Position - rootPart.Position).Magnitude, plr
+                end
+            end
+        end
+        Live.lastKiller = killer
+        if killer then
+            Live.kills = Live.kills or {}
+            local list = Live.kills[killer.UserId] or {}
+            table.insert(list, os.clock())
+            Live.kills[killer.UserId] = list
+            UI.log("[death] killed by / near " .. killer.Name)
+        end
     end)
     task.spawn(function()
         while humanoid.Parent and humanoid.Health > 0 and not S.Unloaded do
@@ -2590,8 +2612,45 @@ local function bindCharacter(character)
     local returnBack = S.diedtp or S.farmOn or S.npcArea ~= nil
     if not (lastDeathCFrame and returnBack) then return end
     local snap = Loadout.atDeath
+    local deathPos = lastDeathCFrame.Position
 
-    travelDelay()
+    -- Killed by the same player 3 times in 10 minutes: hop to another server instead
+    local killer = Live.lastKiller
+    if killer and S.hopOnKills ~= false and Live.kills then
+        local recent = 0
+        for _, t in ipairs(Live.kills[killer.UserId] or {}) do
+            if os.clock() - t < 600 then recent = recent + 1 end
+        end
+        if recent >= 3 and Live.serverHop then
+            UI.notify(killer.DisplayName .. " killed you 3 times - server hopping")
+            UI.log("[death] hopping, " .. killer.Name .. " killed us " .. recent .. " times")
+            task.wait(2)
+            Live.serverHop()
+            return
+        end
+    end
+
+    -- a real player doesn't run straight back: wait a while after respawning
+    local respawnDelay = (tonumber(S.respawnWait) or 8) * Random.new():NextNumber(0.8, 1.3)
+    local w0 = os.clock()
+    while os.clock() - w0 < respawnDelay do
+        if not rootPart.Parent or S.Unloaded then return end
+        task.wait(0.25)
+    end
+    -- and not while whoever killed you is still standing there (up to 90s)
+    if killer and S.waitForKiller ~= false then
+        local k0, told = os.clock(), false
+        while os.clock() - k0 < 90 do
+            if not rootPart.Parent or S.Unloaded then return end
+            local r = killer.Parent and killer.Character and killer.Character:FindFirstChild("HumanoidRootPart")
+            if not r or (r.Position - deathPos).Magnitude > 150 then break end
+            if not told then
+                told = true
+                UI.notify("Waiting for " .. killer.DisplayName .. " to leave before going back")
+            end
+            task.wait(1)
+        end
+    end
     if not rootPart.Parent then return end
     local flew = S.travelStyle == "Fly" and flyRoute(rootPart, lastDeathCFrame)
     if not flew then
@@ -2809,6 +2868,16 @@ do (function()
         callback = function(v) S.tpSpeed = v end })
     Toggle(c1, { title = "Auto Invisible", flag = "autoInvis", callback = function(v) S.autoInvis = v end })
     Label(c1, { text = "Returns you to where you died", color = THEME.sub, size = 12 })
+
+    local cA = Card(secDied, "After Dying")
+    Slider(cA, { title = "Wait after respawn", min = 3, max = 30, default = 8, flag = "respawnWait",
+        format = function(v) return v .. "s" end, callback = function(v) S.respawnWait = v end })
+    Toggle(cA, { title = "Wait for killer to leave", default = true, flag = "waitForKiller",
+        callback = function(v) S.waitForKiller = v end })
+    Toggle(cA, { title = "Hop if killed 3x by same player", default = true, flag = "hopOnKills",
+        callback = function(v) S.hopOnKills = v end })
+    Label(cA, { text = "Used by Died TP and the autofarms. Waits up\nto 90s for them to move 150 studs away.",
+        color = THEME.sub, size = 10, wrap = true, height = 30 })
 
     local c2 = Card(secDied, "Respawn Loadout")
     Toggle(c2, { title = "Restore what I had", default = true, flag = "restoreLoadout",
@@ -3492,6 +3561,23 @@ do (function()
 
     local c1 = Card(secServers, "Server Browser")
     local status
+
+    -- join a random other public server that has room
+    function Live.serverHop()
+        local data = fetchJson(string.format(
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100", placeId))
+        local options = {}
+        for _, srv in ipairs(data and data.data or {}) do
+            if srv.id ~= currentJobId and (srv.playing or 0) < (srv.maxPlayers or 0) then table.insert(options, srv) end
+        end
+        if #options == 0 then
+            UI.notify("No other server to hop to")
+            return false
+        end
+        local pick = options[Random.new():NextInteger(1, #options)]
+        pcall(function() TeleportService:TeleportToPlaceInstance(placeId, pick.id, player) end)
+        return true
+    end
 
     local function join(srv)
         TeleportService:TeleportToPlaceInstance(placeId, srv.id, player)
