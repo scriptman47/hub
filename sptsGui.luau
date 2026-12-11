@@ -1729,6 +1729,71 @@ local function equipTool(name)
 end
 
 ------------------------------------------------------------------------
+-- Skills, cast the way the game's own keys cast them: same cooldowns (halved with the
+-- x2 Skill Speed pass), same unlock checks, turns you to face the target (unless flying,
+-- like the game) and plays the same animation, so it looks like a normal key press.
+------------------------------------------------------------------------
+local Skills = { last = {}, tracks = {}, right = true }
+function Skills.ready(name, cd)
+    local d = plrData()
+    local fast = d and d.Inventory and d.Inventory.x2SkillSpeed
+    if time() - (Skills.last[name] or -math.huge) < (fast and cd / 2 or cd) then return false end
+    Skills.last[name] = time()
+    return true
+end
+function Skills.face(pos)
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    if not (hum and root and hum.Health > 0) or (gameG and gameG.Flying == true) then return end
+    root.CFrame = CFrame.new(root.Position, Vector3.new(pos.X, root.Position.Y, pos.Z))
+end
+function Skills.anim(groundName, airName)
+    local char = player.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local store = game:GetService("ReplicatedStorage"):FindFirstChild("AnimStorage")
+    if not (hum and store) then return end
+    local name = hum.FloorMaterial ~= Enum.Material.Air and groundName or airName
+    local a = store:FindFirstChild(name)
+    if not a then return end
+    pcall(function()
+        local key = hum:GetDebugId() .. name
+        local track = Skills.tracks[key]
+        if not track then
+            local animator = hum:FindFirstChildOfClass("Animator") or hum
+            track = animator:LoadAnimation(a)
+            Skills.tracks[key] = track
+        end
+        track:Play(0.1, 1, 2)
+    end)
+end
+local function questNo(d)
+    local ok, n = pcall(function() return d.QuestData.MainQuest.No end)
+    return ok and tonumber(n) or math.huge
+end
+function Skills.sphere(pos)
+    local d = plrData()
+    if d and ((tonumber(d.FistStrength) or 0) < 1000 or questNo(d) < 5) then return false end
+    if not Skills.ready("sphere", 1) then return false end
+    Skills.face(pos)
+    Skills.anim("SpherePunchAnim", "SpherePunch_AirAnim")
+    fire("Skill_SpherePunch", pos)
+    return true
+end
+function Skills.bullet(pos)
+    local d = plrData()
+    if d and ((tonumber(d.FistStrength) or 0) < 100000 or questNo(d) < 11) then return false end
+    if not Skills.ready("bullet", 0.5) then return false end
+    Skills.face(pos)
+    local side = Skills.right and "Right" or "Left"
+    Skills.anim(Skills.right and "BulletPunch1Anim" or "BulletPunch2Anim",
+        Skills.right and "BulletPunch1_AirAnim" or "BulletPunch2_AirAnim")
+    Skills.right = not Skills.right
+    fire("Skill_BulletPunch", side, pos)
+    return true
+end
+
+------------------------------------------------------------------------
 -- Died TP
 ------------------------------------------------------------------------
 local lastDeathCFrame = nil
@@ -2347,7 +2412,7 @@ do (function()
     Toggle(c2, { title = "Sphere Punch / fireball", default = true, flag = "keyR", callback = function(v) S.keyR = v end })
     Toggle(c2, { title = "Punch (key press)", default = true, flag = "skPunch", callback = function(v) S.skPunch = v end })
     Toggle(c2, { title = "Bullet Punch", default = true, flag = "skBullet", callback = function(v) S.skBullet = v end })
-    Toggle(c2, { title = "Fireball Spam (at mouse)", flag = "rspam", callback = function(v) S.rspam = v end })
+    Toggle(c2, { title = "Auto Fireball (at mouse)", flag = "rspam", callback = function(v) S.rspam = v end })
 
     local c2b = Card(secNpc, "Key Presses (old)")
     Toggle(c2b, { title = "Auto press C", default = false, flag = "keyC", callback = function(v) S.keyC = v end })
@@ -3637,17 +3702,18 @@ local function setHold(root, on)
 end
 
 -- Fire the enabled skills at a target position (same commands the game's own keys send)
-local punchRight = true
 local function attackAt(pos)
-    if S.keyR then fire("Skill_SpherePunch", pos) end
-    if S.skBullet then fire("Skill_BulletPunch", punchRight and "Right" or "Left", pos) end
-    punchRight = not punchRight
+    local fired = false
+    if S.keyR then fired = Skills.sphere(pos) end
+    if S.skBullet then Skills.bullet(pos) end
     if S.keyC or S.keyF or S.skPunch then pressKeys() end
+    return fired
 end
 
 -- NPC autofarm
 task.spawn(function()
     local anchoredBySpot = false
+    local spotTurn = 0
     while not S.Unloaded do
         local area = S.npcArea
         local root = getRoot()
@@ -3703,10 +3769,12 @@ task.spawn(function()
                     local targets = spotTargets(spot)
                     if #targets > 0 then
                         local names = {}
+                        -- one cast at a time like the real key; alternate sides when there are two groups
+                        spotTurn = spotTurn % #targets + 1
+                        if not attackAt(targets[spotTurn].r.Position) then
+                            spotTurn = spotTurn - 1
+                        end
                         for _, t in ipairs(targets) do
-                            local tp = t.r.Position
-                            root.CFrame = CFrame.lookAt(spot, Vector3.new(tp.X, spot.Y, tp.Z))
-                            attackAt(tp)
                             table.insert(names, string.format("%s %dm", t.m.Name, math.floor(t.d)))
                         end
                         npcStatusLbl:Set("Fireball: " .. table.concat(names, ", "))
@@ -4176,7 +4244,7 @@ while not S.Unloaded do
     if S.rspam then
         local mouse = player:GetMouse()
         mouse.TargetFilter = player.Character
-        fire("Skill_SpherePunch", mouse.Hit.Position)
+        Skills.sphere(mouse.Hit.Position)
     end
     task.wait(0.01)
 end
