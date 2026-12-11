@@ -1996,7 +1996,7 @@ local function Showcase(section, o)
     -- world. They're re-copied when the game changes them (e.g. wearing a chain).
     h.signs = {}
     for _, path in ipairs(o.signs or {}) do
-        local frame = create("Frame", {
+        local frame = create("CanvasGroup", {
             AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(150, 34),
             BackgroundTransparency = 1, Visible = false, ZIndex = 4, Parent = holder,
         })
@@ -2093,12 +2093,23 @@ track(RunService.RenderStepped:Connect(function(dt)
                 updateSpinCam(sp)
             end
             local size = h.holder.AbsoluteSize
+            -- Psychic card: while zooming in, every other island's sign fades out and only the
+            -- one for the spot you'd train at stays
+            local target = h.closeOnly and isFocus and h.focusArea and h.focusArea()
+            local zoom = 0
+            if target and sp.homeDist then
+                local goal = math.max(60, sp.homeDist * (h.focusDistScale or 0.22))
+                zoom = math.clamp((sp.homeDist - sp.dist) / math.max(1, sp.homeDist - goal), 0, 1)
+            end
             for _, sign in ipairs(h.signs) do
                 local shown = false
+                local isTarget = target and target.warn == sign.path
                 if sign.part and sign.text then
                     local top = sign.part.Position + Vector3.new(0, sign.part.Size.Y / 2 + 2 + (sign.studsUp or 0), 0)
                     local pt, depth = UI.projectInPreview(sp, top, size)
-                    if pt and (not h.closeOnly or (isFocus and depth < sp.homeDist * 0.45)) then
+                    local allowed = not h.closeOnly or (isFocus and (isTarget or zoom < 0.98))
+                    if pt and allowed then
+                        sign.frame.GroupTransparency = (h.closeOnly and not isTarget) and zoom or 0
                         shown = true
                         -- keep it under the card's title, and fully inside the preview
                         local sc0 = h.closeOnly and math.clamp(90 / depth, 0.55, 1) or 1
@@ -2106,7 +2117,7 @@ track(RunService.RenderStepped:Connect(function(dt)
                         local y = math.max(pt.Y, 44 + 34 * sc0)
                         sign.frame.Position = UDim2.fromOffset(x, y)
                         -- shrink with distance so far-away signs don't cover the preview
-                        local sc = h.closeOnly and math.clamp(90 / depth, 0.55, 1) or 1
+                        local sc = (h.closeOnly and not isTarget) and math.clamp(90 / depth, 0.55, 1) or 1
                         sign.frame.Size = UDim2.fromOffset(150 * sc, 34 * sc)
                     end
                 end
