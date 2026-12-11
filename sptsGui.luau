@@ -336,7 +336,7 @@ local TRAINING = {
         { name = "Fire Bath", req = 1e4, mult = "x10", zone = C .. "BodyToughness.FirePart", warn = W .. "BodyToughness.FirePart",
           pos = V3(357, 264, -494),
           esp = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" },
-          thumb = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" } },
+          thumb = { region = V3(356, 264, -496), size = V3(64, 26, 50) } },
         { name = "Iceberg",   req = 1e5, mult = "x20", zone = C .. "BodyToughness.IcePart", warn = W .. "BodyToughness.IcePart",
           esp = { "Map.Training_Decorations.BodyToughness.IceMountain", C .. "BodyToughness.IcePart" },
           thumb = "Map.Training_Decorations.BodyToughness.IceMountain" },
@@ -350,13 +350,13 @@ local TRAINING = {
           thumb = "Map.Training_Decorations.BodyToughness.Volcano" },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
-          esp = W .. "BodyToughness.GreenFirePart", thumb = W .. "BodyToughness.GreenFirePart" },
+          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-251, 288, 979), size = V3(46, 30, 36) } },
         { name = "Green Acid",   req = 1e11, mult = "x40,000", zone = C .. "BodyToughness.AcidPart",
           warn = W .. "BodyToughness.AcidPart",
-          esp = W .. "BodyToughness.AcidPart", thumb = W .. "BodyToughness.AcidPart" },
+          esp = W .. "BodyToughness.AcidPart", thumb = { region = V3(-279, 283, 992), size = V3(46, 22, 30) } },
         { name = "Red Acid",     req = 1e13, mult = "x800,000", zone = C .. "BodyToughness.LavaPart2",
           warn = W .. "BodyToughness.LavaPart2",
-          esp = W .. "BodyToughness.LavaPart2", thumb = W .. "BodyToughness.LavaPart2" },
+          esp = W .. "BodyToughness.LavaPart2", thumb = { region = V3(-279, 283, 1007), size = V3(46, 22, 30) } },
     } },
     { key = "PP", name = "Psychic Power", areas = {
         { name = "Psychic 1M",    req = 1e6,    pos = V3(-2543, 5487, -538),
@@ -404,6 +404,20 @@ end
 -- A path, an Instance, or a list of either -> list of Instances that exist
 local function resolveMany(src)
     local out = {}
+    if type(src) == "table" and src.region then
+        -- a box of the map: every visible part in it (so a pool comes with its walls and floor)
+        local params = OverlapParams.new()
+        params.FilterType = Enum.RaycastFilterType.Include
+        params.FilterDescendantsInstances = { workspace:FindFirstChild("Map") }
+        params.MaxParts = 1500
+        local maxSize = math.max(src.size.X, src.size.Y, src.size.Z) * 2.5
+        for _, part in ipairs(workspace:GetPartBoundsInBox(CFrame.new(src.region), src.size, params)) do
+            local big = math.max(part.Size.X, part.Size.Y, part.Size.Z) > maxSize
+            if part.Transparency < 0.95 and not big then table.insert(out, part) end
+            if #out >= 700 then break end
+        end
+        return out
+    end
     if type(src) == "table" then
         for _, p in ipairs(src) do
             local i = resolvePath(p)
@@ -1110,7 +1124,11 @@ local function setThumb(holder, source, forceVisible)
             Ambient = Color3.fromRGB(200, 200, 200), LightColor = Color3.new(1, 1, 1), Parent = holder,
         }, { corner(8) })
         local bbCf, size = clone:GetBoundingBox()
-        clone:TranslateBy(-bbCf.Position)
+        local origin = bbCf.Position
+        if type(source) == "table" and source.region then
+            origin, size = source.region, source.size
+        end
+        clone:TranslateBy(-origin)
         local center = Vector3.zero
         clone.Parent = vp
         local cam = Instance.new("Camera")
@@ -1119,10 +1137,11 @@ local function setThumb(holder, source, forceVisible)
         vp.CurrentCamera = cam
         local maxD = math.max(size.X, size.Y, size.Z)
         local sp = {
-            cam = cam, center = center, vp = vp,
+            cam = cam, center = center, vp = vp, offset = -origin,
             dist = (maxD / 2) / math.tan(math.rad(22.5)) + maxD * 0.25,
             yaw = math.rad(35), pitch = math.rad(18), dragging = false,
         }
+        sp.homeDist, sp.homeCenter = sp.dist, sp.center
         Spinners[holder] = sp
         updateSpinCam(sp)
         vp.InputBegan:Connect(function(input)
@@ -1158,6 +1177,7 @@ end))
 ------------------------------------------------------------------------
 local OPEN_POS = UDim2.new(0.5, 0, 1, 0)
 local CLOSED_POS = UDim2.new(0.5, 0, 1, DOCK_H + 20)
+local dockAtTop = false
 
 local dock = create("Frame", {
     Name = "Dock", AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.new(0.72, 0, 0, DOCK_H),
@@ -1757,10 +1777,24 @@ end
 ------------------------------------------------------------------------
 local function Showcase(section, o)
     local c = Card(section, o.title, o.dynamic, o.header)
+    -- see-through preview area: a soft glow in the theme colour rising from the bottom
     local holder = create("Frame", {
-        Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -48),
-        BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.15, ZIndex = 1, Parent = c.frame,
+        Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -48), ClipsDescendants = true,
+        BackgroundColor3 = THEME.accent, BackgroundTransparency = 0, ZIndex = 1, Parent = c.frame,
     }, { corner(9) })
+    local glow = create("UIGradient", {
+        Rotation = -90,
+        Transparency = NumberSequence.new({
+            NumberSequenceKeypoint.new(0, 0.72), NumberSequenceKeypoint.new(0.45, 0.9), NumberSequenceKeypoint.new(1, 0.97),
+        }),
+        Parent = holder,
+    })
+    local holderStroke = stroke(THEME.accent, 0.78, 1)
+    holderStroke.Parent = holder
+    table.insert(UI.repaints, function()
+        holder.BackgroundColor3 = THEME.accent
+        holderStroke.Color = THEME.accent
+    end)
     -- title + header float on top of the preview
     for _, lbl in ipairs({ c.headerLabel, c.titleLabel }) do
         lbl.ZIndex = 3
@@ -1825,9 +1859,114 @@ local function Showcase(section, o)
     table.insert(UI.repaints, function()
         if btn.Parent then btn.BackgroundColor3 = h.active and THEME.bad or THEME.accent end
     end)
+    h.thumbSrc = o.thumb
     if o.thumb then UI.queueThumb(function() h:SetThumb(o.thumb) end) end
+
+    -- The game's own "Require : ..." signs, copied onto the preview where they stand in the
+    -- world. They're re-copied when the game changes them (e.g. wearing a chain).
+    h.signs = {}
+    for _, path in ipairs(o.signs or {}) do
+        local frame = create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.fromOffset(150, 34),
+            BackgroundTransparency = 1, Visible = false, ZIndex = 4, Parent = holder,
+        })
+        table.insert(h.signs, { path = path, frame = frame, text = nil })
+    end
+    h.holder = holder
+    h.focusArea = o.focusArea
+    h.closeOnly = o.signsWhenClose
+    if #h.signs > 0 or o.focusArea then UI.showcases = UI.showcases or {}; table.insert(UI.showcases, h) end
     return h
 end
+
+-- copy a sign's look (icon + text) from the game's BillboardGui into our overlay frame
+function UI.refreshSign(sign)
+    local part = resolvePath(sign.path)
+    local bb = part and part:FindFirstChildWhichIsA("BillboardGui")
+    local lbl = bb and bb:FindFirstChildWhichIsA("TextLabel", true)
+    sign.part = part
+    if not lbl then return end
+    local txt = lbl.Text
+    if txt == sign.text then return end
+    sign.text = txt
+    sign.frame:ClearAllChildren()
+    for _, ch in ipairs(bb:GetChildren()) do
+        if ch:IsA("GuiObject") then
+            local cl = ch:Clone()
+            for _, d in ipairs(cl:GetDescendants()) do
+                if d:IsA("LuaSourceContainer") then d:Destroy() end
+            end
+            cl.ZIndex = 4
+            if cl:IsA("TextLabel") then
+                cl.TextScaled = true
+                cl.TextStrokeTransparency = math.min(cl.TextStrokeTransparency, 0.3)
+            end
+            cl.Parent = sign.frame
+        end
+    end
+    sign.studsUp = (bb.StudsOffset and bb.StudsOffset.Y or 0) + (bb.StudsOffsetWorldSpace and bb.StudsOffsetWorldSpace.Y or 0)
+end
+
+-- where a world point shows up inside a preview (the preview camera's own projection)
+function UI.projectInPreview(sp, worldPoint, size)
+    local p = sp.cam.CFrame:PointToObjectSpace(worldPoint + (sp.offset or Vector3.zero))
+    if p.Z >= -0.1 or size.Y < 1 then return nil end
+    local tanH = math.tan(math.rad(sp.cam.FieldOfView / 2))
+    local x = p.X / (-p.Z * tanH * (size.X / size.Y))
+    local y = p.Y / (-p.Z * tanH)
+    if math.abs(x) > 1.1 or math.abs(y) > 1.1 then return nil end
+    return Vector2.new((x + 1) / 2 * size.X, (1 - y) / 2 * size.Y), -p.Z
+end
+
+task.spawn(function()
+    while gui.Parent do
+        for _, h in ipairs(UI.showcases or {}) do
+            for _, sign in ipairs(h.signs) do pcall(UI.refreshSign, sign) end
+        end
+        task.wait(1)
+    end
+end)
+
+track(RunService.RenderStepped:Connect(function(dt)
+    if not dock.Visible then return end
+    local focused = UI.cards[UI.index]
+    for _, h in ipairs(UI.showcases or {}) do
+        local sp = Spinners[h.holder]
+        local cardFrame = h.card.frame
+        if sp and cardFrame.Visible then
+            local isFocus = focused == h.card
+            -- zoom in on where Teleport would take you while this card is the focused one
+            if h.focusArea then
+                local area = h.focusArea()
+                local goalCenter, goalDist = sp.homeCenter, sp.homeDist
+                if isFocus and area and area.pos then
+                    goalCenter = area.pos + sp.offset
+                    goalDist = math.max(60, sp.homeDist * 0.22)
+                end
+                local a = math.min(1, dt * 3)
+                sp.center = sp.center:Lerp(goalCenter, a)
+                sp.dist = sp.dist + (goalDist - sp.dist) * a
+                updateSpinCam(sp)
+            end
+            local size = h.holder.AbsoluteSize
+            for _, sign in ipairs(h.signs) do
+                local shown = false
+                if sign.part and sign.text then
+                    local top = sign.part.Position + Vector3.new(0, sign.part.Size.Y / 2 + 2 + (sign.studsUp or 0), 0)
+                    local pt, depth = UI.projectInPreview(sp, top, size)
+                    if pt and (not h.closeOnly or (isFocus and depth < sp.homeDist * 0.45)) then
+                        shown = true
+                        sign.frame.Position = UDim2.fromOffset(pt.X, pt.Y)
+                        -- shrink with distance so far-away signs don't cover the preview
+                        local sc = h.closeOnly and math.clamp(90 / depth, 0.55, 1) or 1
+                        sign.frame.Size = UDim2.fromOffset(150 * sc, 34 * sc)
+                    end
+                end
+                sign.frame.Visible = shown
+            end
+        end
+    end
+end))
 
 do (function() -- (scoped: keeps these helpers out of the top-level local limit)
 ------------------------------------------------------------------------
@@ -1915,6 +2054,58 @@ function UI.setOpen(v)
         tw(dock, 0.3, { Position = CLOSED_POS })
         task.delay(0.3, function() if not UI.open then dock.Visible = false end end)
     end
+end
+
+-- Drag the tab bar to the top of the screen and let go there: the panel clips to the top.
+-- Let go anywhere else and it goes back to the bottom.
+function UI.setDockTop(top, instant)
+    dockAtTop = top
+    if top then
+        dock.AnchorPoint = Vector2.new(0.5, 0)
+        OPEN_POS = UDim2.new(0.5, 0, 0, 0)
+        CLOSED_POS = UDim2.new(0.5, 0, 0, -(DOCK_H + 20))
+        dockBg.Position = UDim2.fromOffset(0, -20) -- round corners only at the bottom
+    else
+        dock.AnchorPoint = Vector2.new(0.5, 1)
+        OPEN_POS = UDim2.new(0.5, 0, 1, 0)
+        CLOSED_POS = UDim2.new(0.5, 0, 1, DOCK_H + 20)
+        dockBg.Position = UDim2.fromOffset(0, 0)
+    end
+    local goal = UI.open and OPEN_POS or CLOSED_POS
+    if instant then dock.Position = goal else tw(dock, 0.35, { Position = goal }) end
+    if UI.autosave and UI.saveConfig then task.defer(function() pcall(UI.saveConfig, true) end) end
+end
+do
+    local drag -- { startY, dockTopY, moved }
+    track(UIS.InputBegan:Connect(function(input)
+        if not UI.open then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        -- anywhere on the tab bar, tabs included (a click without moving still switches tab)
+        local p, tp, ts = input.Position, topBar.AbsolutePosition, topBar.AbsoluteSize
+        local inset = gui.IgnoreGuiInset and 0 or game:GetService("GuiService"):GetGuiInset().Y
+        local y = p.Y - inset
+        if p.X >= tp.X and p.X <= tp.X + ts.X and y >= tp.Y and y <= tp.Y + ts.Y then
+            drag = { startY = p.Y, dockTopY = dock.AbsolutePosition.Y, moved = false }
+        end
+    end))
+    track(UIS.InputChanged:Connect(function(input)
+        if not drag then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        local dy = input.Position.Y - drag.startY
+        if not drag.moved and math.abs(dy) < 8 then return end -- a plain click on a tab
+        drag.moved = true
+        -- follow the mouse
+        dock.AnchorPoint = Vector2.new(0.5, 0)
+        dock.Position = UDim2.new(0.5, 0, 0, drag.dockTopY + dy)
+    end))
+    track(UIS.InputEnded:Connect(function(input)
+        if not drag then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+        local moved = drag.moved
+        drag = nil
+        if not moved then return end
+        UI.setDockTop(input.Position.Y < 120)
+    end))
 end
 
 track(UIS.InputBegan:Connect(function(input)
@@ -2608,9 +2799,20 @@ for _, cat in ipairs(TRAINING) do
         for _, a in ipairs(cat.areas) do
             if a.thumb then waterfall = a end
         end
+        local ppSigns = {}
+        for _, a in ipairs(cat.areas) do
+            if a.warn then table.insert(ppSigns, a.warn) end
+        end
         ppHandle = Showcase(secTp, {
             title = "Psychic Power", header = "Psychic Power  (best spot)",
-            sub = "", placeholder = "PP", thumb = waterfall.thumb, button = "Teleport",
+            sub = "", placeholder = "PP", button = "Teleport",
+            -- all the Psychic islands; zooms to your best one when you're on this card
+            thumb = { region = Vector3.new(-2625, 5525, -500), size = Vector3.new(330, 300, 260) },
+            signs = ppSigns, signsWhenClose = true,
+            focusArea = function()
+                local v = readStat("PP")
+                return v and bestArea("PP", v) or cat.areas[1]
+            end,
             callback = function()
                 local v = readStat("PP")
                 local area = v and bestArea("PP", v)
@@ -2631,6 +2833,7 @@ for _, cat in ipairs(TRAINING) do
             sub = (area.mult and (area.mult .. "  ") or "") .. (area.req and ((area.req > 0 and ("needs " .. formatNum(area.req)) or "no requirement")) or ""),
             placeholder = area.req and (cat.key .. " " .. formatNum(area.req)) or cat.key,
             thumb = area.thumb,
+            signs = area.warn and { area.warn } or nil,
             button = "Teleport",
             callback = function() goToArea(area) end,
         })
@@ -3315,6 +3518,7 @@ local function saveConfig(quiet)
     if ok then lastSavedJson = json end
     if not quiet then UI.notify(ok and ("Saved config for " .. player.Name) or "Couldn't save config") end
 end
+UI.saveConfig = saveConfig
 
 local function loadConfig(quiet)
     if not canFS then return false end
@@ -3782,6 +3986,12 @@ Flags.uiOpen = {
         v = v ~= false
         if v ~= UI.open then UI.setOpen(v) end
     end,
+}
+
+-- remember whether the panel is clipped to the top of the screen
+Flags.dockTop = {
+    Get = function() return dockAtTop end,
+    Set = function(_, v) if (v == true) ~= dockAtTop then UI.setDockTop(v == true, true) end end,
 }
 
 -- remember which card you were looking at (saved with the config), so a rejoin opens on it
@@ -4699,7 +4909,7 @@ task.spawn(function()
             for _, cat in ipairs(TRAINING) do
                 for _, area in ipairs(cat.areas) do
                     if area.thumb and area.handle and not area.handle.loaded then
-                        area.handle:SetThumb(area.thumb)
+                        area.handle:SetThumb(area.handle.thumbSrc or area.thumb)
                     end
                 end
             end
