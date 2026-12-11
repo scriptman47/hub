@@ -45,7 +45,7 @@ end
 
 -- The server tells us directly when invisibility starts/ends and when shards change
 -- (seen in the remote log), which is more reliable than reading parts or menu text.
-local Live = { invisible = nil, shards = nil }
+local Live = { invisible = nil, shards = nil, fsWeight = 0, btWeightValue = 0, moveWeight = nil }
 Remote.OnClientEvent:Connect(function(msg)
     if type(msg) ~= "table" then return end
     local name = msg[1]
@@ -53,6 +53,13 @@ Remote.OnClientEvent:Connect(function(msg)
         Live.invisible = msg[2] == true
     elseif name == "Inv_Handler" and msg[2] == "ItemUpdated" and type(msg[3]) == "table" and msg[3].itemID == "Shard" then
         Live.shards = tonumber(msg[3].amount)
+    -- what you currently have equipped (seen in the remote log)
+    elseif name == "OnEquipFSWeight" then
+        Live.fsWeight = tonumber(msg[2]) or 0            -- dumbbell number, 0 = none
+    elseif name == "OnEquipBTWeight" then
+        Live.btWeightValue = tonumber(msg[2]) or 0       -- chain's BT requirement, 0 = none
+    elseif name == "EquipWeight_Handler" then
+        Live.moveWeight = tonumber(msg[2])               -- movement weight number
     end
 end)
 
@@ -70,7 +77,7 @@ local S = {
     -- npc
     npcArea = nil, npcMode = "Melee", keyC = false, keyR = true, keyF = false, rspam = false, stayInvis = true,
     useDumbbell = true, useChains = true, retreatHp = 35, deathFactor = 1,
-    antiAfk = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true,
+    antiAfk = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true, restoreLoadout = true,
     questMain = false, questDaily = false, questWeekly = false, questBusy = false,
     shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
     openPack = 1, openAmount = 1, keepShards = "Off", skPunch = true, skBullet = true,
@@ -1655,6 +1662,101 @@ end
 local lastDeathCFrame = nil
 local Farm = { area = nil, arrived = false, meditating = false, status = "Off" }
 
+-- Loadout = what you had before dying: equipped tools, dumbbell / chain / movement weight,
+-- meditating, flying. It's sampled continuously while alive and frozen at the moment you die.
+local Loadout = { current = nil, atDeath = nil }
+
+local function chainFromValue(v)
+    if not v or v <= 0 then return 0 end
+    local best, bestDiff = 0, math.huge
+    for c, reqs in ipairs(CHAINS) do
+        local d = math.abs(math.log10(v) - math.log10(reqs[1]))
+        if d < bestDiff then best, bestDiff = c, d end
+    end
+    return best
+end
+
+local function sampleLoadout(character)
+    local tools = {}
+    for _, t in ipairs(character:GetChildren()) do
+        if t:IsA("Tool") then table.insert(tools, t.Name) end
+    end
+    local g = plrData() and gameG or nil
+    return {
+        tools = tools,
+        fsWeight = Live.fsWeight or 0,
+        chain = chainFromValue(Live.btWeightValue),
+        moveWeight = Live.moveWeight,
+        flying = g and g.Flying == true or false,
+        meditating = g and g.Meditating == true or false,
+    }
+end
+
+function Loadout.describe(l)
+    if not l then return "Nothing recorded yet" end
+    return string.format("%s  |  Dumbbell %s  |  Chain %s  |  Weight %s%s",
+        #l.tools > 0 and table.concat(l.tools, ", ") or "no tools",
+        l.fsWeight > 0 and tostring(l.fsWeight) or "-", l.chain > 0 and tostring(l.chain) or "-",
+        l.moveWeight and tostring(l.moveWeight) or "-", l.flying and "  |  flying" or "")
+end
+
+-- Start flying the way the game does: its own jump handler, pressed twice (jump, then fly in the air)
+local function startFlying()
+    local g = gameG
+    local function flying() return g and g.Flying == true end
+    local handler
+    if type(getsenv) == "function" then
+        local ps = player:FindFirstChild("PlayerScripts")
+        for _, sc in ipairs(ps and ps:GetChildren() or {}) do
+            if sc:IsA("LocalScript") then
+                local ok, env = pcall(getsenv, sc)
+                if ok and type(env) == "table" and type(rawget(env, "onJumpRequest")) == "function" then
+                    handler = env.onJumpRequest
+                    break
+                end
+            end
+        end
+    end
+    for _ = 1, 3 do
+        if flying() then return true end
+        if handler then
+            pcall(handler)
+            task.wait(0.35)
+            pcall(handler)
+        elseif type(keypress) == "function" then
+            keypress(0x20) task.wait(0.05) keyrelease(0x20)
+            task.wait(0.35)
+            keypress(0x20) task.wait(0.05) keyrelease(0x20)
+        end
+        task.wait(0.4)
+    end
+    return flying()
+end
+
+local function restoreLoadout(character, l)
+    if not l then return end
+    for _, name in ipairs(l.tools) do equipTool(name) end
+    if table.find(l.tools, "Fist Training2") and l.fsWeight > 0 and waitForChildTimeout(character, "Fist Training2", 5) then
+        task.wait(0.3)
+        fire("FistWeight_Request", l.fsWeight)
+    end
+    if table.find(l.tools, "BTWeight") and l.chain > 0 and waitForChildTimeout(character, "BTWeight", 5) then
+        task.wait(0.3)
+        fire("BTWeight_Request", l.chain)
+    end
+    if l.moveWeight and l.moveWeight > 0 then
+        fire("EquipWeight_Request", l.moveWeight)
+    elseif S.jp or S.ws then
+        local w = bestWeight()
+        if w then fire("EquipWeight_Request", w) end
+    end
+    if l.meditating and table.find(l.tools, "Meditate") then
+        local m = character:FindFirstChild("Meditate")
+        if m then pcall(function() m:Activate() end) end
+    end
+    if l.flying then startFlying() end
+end
+
 local function bindCharacter(character)
     Farm.meditating = false
     Farm.weightSent = nil
@@ -1662,9 +1764,21 @@ local function bindCharacter(character)
     local humanoid = character:WaitForChild("Humanoid")
     local rootPart = character:WaitForChild("HumanoidRootPart")
     humanoid.Died:Connect(function()
-        if rootPart and S.diedtp then lastDeathCFrame = rootPart.CFrame end
+        -- always remember where/how you died; Died TP and the autofarm both use it
+        lastDeathCFrame = rootPart.CFrame
+        Loadout.atDeath = Loadout.current
     end)
-    if not (lastDeathCFrame and S.diedtp) then return end
+    task.spawn(function()
+        while humanoid.Parent and humanoid.Health > 0 and not S.Unloaded do
+            Loadout.current = sampleLoadout(character)
+            task.wait(0.5)
+        end
+    end)
+
+    -- Died TP, or built in while the stat / NPC autofarm is running
+    local returnBack = S.diedtp or S.farmOn or S.npcArea ~= nil
+    if not (lastDeathCFrame and returnBack) then return end
+    local snap = Loadout.atDeath
 
     humanoid.PlatformStand = true
     rootPart.Anchored = true
@@ -1675,33 +1789,11 @@ local function bindCharacter(character)
     task.wait(0.01)
     tweenTo(rootPart, lastDeathCFrame, dur)
     rootPart.CFrame = lastDeathCFrame
-
-    if S.autoInvis then fire("Skill_Invisible") end
-    if S.pp then equipTool("Meditate") end
-    if S.bt then equipTool("Push Up") end
-    if S.fs then equipTool("Fist Training") end
-    if S.jp or S.ws then
-        local w = bestWeight()
-        if w then fire("EquipWeight_Request", w) end
-    end
-    if S.chains then
-        equipTool("BTWeight")
-        if waitForChildTimeout(character, "BTWeight", 5) then
-            task.wait(0.3)
-            local c = bestChain()
-            if c then fire("BTWeight_Request", c) end
-        end
-    end
-    if S.dumbbell then
-        equipTool("Fist Training2")
-        if waitForChildTimeout(character, "Fist Training2", 5) then
-            task.wait(0.3)
-            local d = bestDumbbell()
-            if d then fire("FistWeight_Request", d) end
-        end
-    end
     rootPart.Anchored = false
     humanoid.PlatformStand = false
+
+    if S.autoInvis then fire("Skill_Invisible") end
+    if S.restoreLoadout ~= false then restoreLoadout(character, snap) end
 end
 
 ------------------------------------------------------------------------
@@ -1902,17 +1994,12 @@ do (function()
     Toggle(c1, { title = "Auto Invisible", flag = "autoInvis", callback = function(v) S.autoInvis = v end })
     Label(c1, { text = "Returns you to where you died", color = THEME.sub, size = 12 })
 
-    local c2 = Card(secDied, "Respawn Tools")
-    Toggle(c2, { title = "Fist Strength", flag = "OptFS", callback = function(v) S.fs = v end })
-    Toggle(c2, { title = "Body Toughness", flag = "OptBT", callback = function(v) S.bt = v end })
-    Toggle(c2, { title = "Psychic Power", flag = "OptPP", callback = function(v) S.pp = v end })
-    Toggle(c2, { title = "Chains", flag = "OptChains", callback = function(v) S.chains = v end })
-
-    local c3 = Card(secDied, "Weights")
-    Toggle(c3, { title = "Dumbbell", flag = "OptDumbbell", callback = function(v) S.dumbbell = v end })
-    diedWeightLbl = Label(c3, { text = "", color = THEME.sub, size = 12 })
-    Label(c3, { text = "Weight, chain and dumbbell numbers\nare picked from your stats.", color = THEME.sub,
-        size = 11, wrap = true })
+    local c2 = Card(secDied, "Respawn Loadout")
+    Toggle(c2, { title = "Restore what I had", default = true, flag = "restoreLoadout",
+        callback = function(v) S.restoreLoadout = v end })
+    diedWeightLbl = Label(c2, { text = "", color = THEME.sub, size = 10, wrap = true, height = 44 })
+    Label(c2, { text = "Tools, dumbbell / chain / weight number,\nmeditating and flying are put back after\nyou respawn (also built into the autofarms).",
+        color = THEME.sub, size = 10, wrap = true, height = 44 })
 
     local c4 = Card(secDied, "Passive Training")
     Toggle(c4, { title = "Jump Power", default = true, flag = "OptJP", callback = function(v) S.jp = v end })
@@ -3676,9 +3763,7 @@ task.spawn(function()
                 or "Needs 1M PP", best and THEME.good or THEME.bad)
         end
         if diedWeightLbl then
-            local w, c, d = bestWeight(), bestChain(stats.BT), bestDumbbell(stats.FS)
-            diedWeightLbl:Set(string.format("Weight %s  |  Chain %s  |  Dumbbell %s",
-                w and tostring(w) or "-", c and tostring(c) or "-", d and tostring(d) or "-"))
+            diedWeightLbl:Set("Now: " .. Loadout.describe(Loadout.current))
         end
         local fkey = STAT_KEY_BY_NAME[S.farmStat]
         local nxt = stats[fkey] and nextArea(fkey, stats[fkey])
