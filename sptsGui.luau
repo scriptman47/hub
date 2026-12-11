@@ -2030,6 +2030,18 @@ do (function()
     Slider(c2, { title = "Tween Speed (higher = slower)", min = 6, max = 20, default = 6, flag = "farmSpeed",
         callback = function(v) S.farmSpeed = v end })
 
+    local c4b = Card(secFarm, "Body Toughness")
+    -- one control: 1x = stay alive, anything above = death train with pools up to that many
+    -- times your BT
+    -- the game lets you into a pool with 1/20 of its requirement, so 20x is the most it allows
+    Slider(c4b, { title = "Death train", min = 1, max = 20, step = 1, default = 1, flag = "deathFactor",
+        format = function(v) return v <= 1 and "off" or string.format("up to %dx", v) end,
+        callback = function(v) S.deathFactor = v end })
+    Label(c4b, { text = "Off: best pool you meet, hides when low HP.\nOn: pools up to that many times your BT,\nkeeps dying (no hiding). Chains still need full req.",
+        color = THEME.sub, size = 10, wrap = true, height = 44 })
+    Label(c4b, { text = "To death train with chains owned, turn\noff Use Chains on the card before.", color = THEME.sub,
+        size = 10, wrap = true })
+
     local c3 = Card(secFarm, "Autofarm Options")
     Toggle(c3, { title = "Auto Use Training Tool", default = true, flag = "farmTrain",
         callback = function(v) S.farmTrain = v end })
@@ -2047,18 +2059,6 @@ do (function()
         callback = function(v) S.retreatHp = v end })
     Label(c4, { text = FS_DUMBBELL_SPOT and "Dumbbell spot: set" or "Dumbbell spot: not set (trains in place)",
         color = THEME.sub, size = 11 })
-
-    local c4b = Card(secFarm, "Body Toughness")
-    -- one control: 1x = stay alive, anything above = death train with pools up to that many
-    -- times your BT
-    -- the game lets you into a pool with 1/20 of its requirement, so 20x is the most it allows
-    Slider(c4b, { title = "Death train", min = 1, max = 20, step = 1, default = 1, flag = "deathFactor",
-        format = function(v) return v <= 1 and "off" or string.format("up to %dx", v) end,
-        callback = function(v) S.deathFactor = v end })
-    Label(c4b, { text = "Off: best pool you meet, hides when low HP.\nOn: pools up to that many times your BT,\nkeeps dying (no hiding). Chains still need full req.",
-        color = THEME.sub, size = 10, wrap = true, height = 44 })
-    Label(c4b, { text = "To death train with chains owned, turn\noff Use Chains on the card before.", color = THEME.sub,
-        size = 10, wrap = true })
 
     local c5 = Card(secFarm, "Auto Quests")
     Toggle(c5, { title = "Claim Main Quest (Sath)", flag = "questMain", callback = function(v) S.questMain = v end })
