@@ -104,7 +104,7 @@ local S = {
     flyMeditate = true, questMain = false, questDaily = false, questWeekly = false, questBusy = false, questTrain = false,
     shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
     openPack = 1, openAmount = 1, keepShards = "Off", skPunch = true, skBullet = true,
-    claimCollection = false, claimIndex = false,
+    claimCollection = false, claimIndex = false, equipBest = false,
 }
 
 local Connections = {}
@@ -2170,8 +2170,9 @@ do (function()
     local c6 = Card(secFarm, "Auto Claim")
     Toggle(c6, { title = "Collection rewards", flag = "claimCollection", callback = function(v) S.claimCollection = v end })
     Toggle(c6, { title = "NPC Index rewards", flag = "claimIndex", callback = function(v) S.claimIndex = v end })
-    Label(c6, { text = "Rewards are claimed when their Claim\nbutton appears (checked every 3s).", color = THEME.sub,
-        size = 10, wrap = true })
+    Toggle(c6, { title = "Auto Equip Best", flag = "equipBest", callback = function(v) S.equipBest = v end })
+    Label(c6, { text = "Rewards are claimed when their Claim button\nappears (every 3s). Equip Best presses the\ninventory's button every 30s.", color = THEME.sub,
+        size = 10, wrap = true, height = 44 })
 end)() end
 
 -- ===== Teleports =====
@@ -3923,6 +3924,19 @@ local function claimIndex()
     if n > 0 then UI.notify("Tried claiming " .. n .. " NPC index reward" .. (n == 1 and "" or "s")) end
 end
 
+-- presses the inventory's own "Equip Best" button
+local lastEquipBest = -math.huge
+local function equipBest()
+    if os.clock() - lastEquipBest < 30 then return end
+    local inv = menu("InventoryFrame")
+    local tsf = inv and inv:FindFirstChild("TotalStatFrame")
+    local btn = tsf and tsf:FindFirstChild("EquipBest_Btn")
+    if btn and btn:IsA("GuiButton") then
+        lastEquipBest = os.clock()
+        clickButton(btn)
+    end
+end
+
 local lastSath = 0
 local function claimMainQuest()
     local frames = questFrames("MainQuestFrame")
@@ -3972,6 +3986,7 @@ task.spawn(function()
             if S.questMain then claimMainQuest() end
             if S.claimCollection then claimCollection() end
             if S.claimIndex then claimIndex() end
+            if S.equipBest then equipBest() end
         end)
         restoreIdentity()
         S.questBusy = false
