@@ -198,14 +198,14 @@ task.spawn(function()
         warn("[SPTS] " .. msg)
         pcall(appendfile, "SPTSGui/log_" .. player.UserId .. ".txt", os.date("%H:%M:%S") .. "  [rejoin] " .. msg .. "\n")
     end
-    -- up to 3 automatic rejoins in 5 minutes (it can take a couple of tries), then stop
+    -- up to 3 automatic rejoins a minute (it can take a couple of tries), then wait
     local recent = {}
     local ok, raw = pcall(readfile, REJOIN_FILE)
     for t in string.gmatch(ok and raw or "", "%d+") do
-        if os.time() - tonumber(t) < 300 then table.insert(recent, t) end
+        if os.time() - tonumber(t) < 60 then table.insert(recent, t) end
     end
     if #recent >= 3 then
-        note("join looks broken (" .. why .. ") but already rejoined 3 times in 5 min - giving up")
+        note("join looks broken (" .. why .. ") but already rejoined 3 times this minute - waiting")
         return
     end
     table.insert(recent, tostring(os.time()))
