@@ -3422,12 +3422,12 @@ do (function()
     Button(cR, { title = "Rejoin this server", sub = "Same server, script reloads after", callback = rejoin })
     Toggle(cR, { title = "Auto-rejoin if the map doesn't load", default = true, flag = "autoRejoin",
         callback = function(v) S.autoRejoin = v end })
-    Label(cR, { text = "Rejoins when your character or the game's\nmenus are still missing 35s after joining.", color = THEME.sub,
+    Label(cR, { text = "Rejoins when your character or the game's\nmenus are still missing 5s after joining.", color = THEME.sub,
         size = 10, wrap = true })
     task.spawn(function()
         local REJOIN_FILE = CFG_DIR .. "/autorejoin_" .. player.UserId .. ".txt"
         local t0 = os.clock()
-        while os.clock() - t0 < 25 do
+        while os.clock() - t0 < 3 do
             task.wait(1)
             if S.Unloaded then return end
         end
@@ -3438,8 +3438,8 @@ do (function()
             local sg = pg and pg:FindFirstChild("ScreenGui")
             return root ~= nil and sg ~= nil and sg.Enabled
         end
-        -- must stay missing for another 10s (so a respawn at the wrong moment doesn't count)
-        for _ = 1, 10 do
+        -- must stay missing from 3s to 5s (so a respawn at the wrong moment doesn't count)
+        for _ = 1, 2 do
             if loaded() or S.autoRejoin == false or S.Unloaded then return end
             task.wait(1)
         end
@@ -3453,7 +3453,7 @@ do (function()
             end
             pcall(writefile, REJOIN_FILE, tostring(os.time()))
         end
-        UI.log("[rejoin] character / menus missing after 25s, rejoining")
+        UI.log("[rejoin] character / menus missing after 5s, rejoining")
         UI.notify("Map didn't load - rejoining")
         task.wait(1)
         rejoin()
