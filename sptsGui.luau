@@ -2035,6 +2035,56 @@ local function Showcase(section, o)
         if o.callback then task.spawn(o.callback) end
     end)
     local h = { card = c, loaded = false }
+    if o.eye then
+        -- round eye button, top right: grows on hover, blinks when switched
+        local eb = create("TextButton", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -26, 0, 26), Size = UDim2.fromOffset(28, 28),
+            BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.25, Text = "", AutoButtonColor = false,
+            ZIndex = 6, Parent = c.frame,
+        }, { corner(14) })
+        local ebStroke = stroke(THEME.accent, 0.5, 1)
+        ebStroke.Parent = eb
+        local sc = create("UIScale", { Scale = 1, Parent = eb })
+        local lid = create("Frame", { -- the eye's outline (an almond made from a rounded frame)
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(18, 10),
+            BackgroundTransparency = 1, ZIndex = 7, Parent = eb,
+        }, { corner(6) })
+        local lidStroke = stroke(THEME.sub, 0, 1.5)
+        lidStroke.Parent = lid
+        local pupil = create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(5, 5),
+            BackgroundColor3 = THEME.sub, ZIndex = 8, Parent = lid,
+        }, { corner(3) })
+        local slash = create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(22, 2),
+            Rotation = -35, BackgroundColor3 = THEME.sub, BorderSizePixel = 0, ZIndex = 9, Parent = eb,
+        })
+        local on, hover = false, false
+        local function tw(obj, t, props) TweenService:Create(obj, TweenInfo.new(t, Enum.EasingStyle.Quad), props):Play() end
+        local function look()
+            local col = on and THEME.accent or THEME.sub
+            tw(sc, 0.15, { Scale = hover and 1.25 or 1 })
+            tw(lidStroke, 0.2, { Color = col })
+            tw(pupil, 0.2, { BackgroundColor3 = col, Size = on and UDim2.fromOffset(7, 7) or UDim2.fromOffset(5, 5) })
+            tw(ebStroke, 0.2, { Color = THEME.accent, Transparency = on and 0 or 0.5 })
+            tw(slash, 0.2, { Size = on and UDim2.fromOffset(0, 2) or UDim2.fromOffset(22, 2), BackgroundColor3 = col })
+        end
+        local function blink()
+            tw(lid, 0.08, { Size = UDim2.fromOffset(18, 1) })
+            task.delay(0.09, function() tw(lid, 0.12, { Size = UDim2.fromOffset(18, 10) }) end)
+        end
+        eb.MouseEnter:Connect(function() hover = true; look() end)
+        eb.MouseLeave:Connect(function() hover = false; look() end)
+        eb.MouseButton1Click:Connect(function() blink(); task.spawn(o.eye) end)
+        function h:SetWatching(v)
+            if v == on then return end
+            on = v
+            blink()
+            look()
+        end
+        table.insert(UI.repaints, function() if eb.Parent then look() end end)
+        look()
+    end
     function h:SetThumb(src, forceVisible)
         local ok = setThumb(holder, src, forceVisible)
         if ok then
@@ -2602,7 +2652,7 @@ end
 
 local function sampleLoadout(character)
     local tools = {}
-    for _, t in ipairs(character:GetChildren()) do
+    for _, t in ipairs(character and character.Parent and character:GetChildren() or {}) do
         if t:IsA("Tool") then table.insert(tools, t.Name) end
     end
     local g = plrData() and gameG or nil
@@ -2789,7 +2839,9 @@ local function bindCharacter(character)
         Live.killCounted = false
         local diedAt, guess = os.clock(), killer
         task.delay(3, function()
-            local k = (Live.findKiller and Live.findKiller(diedAt)) or guess
+            -- stats only trust the game's kill log; "someone was standing nearby" made training
+            -- deaths count as player kills
+            local k = Live.findKiller and Live.findKiller(diedAt)
             if Live.onDeath then pcall(Live.onDeath, k ~= nil) end
         end)
     end)
@@ -3258,6 +3310,28 @@ do (function()
         end
     end
 
+    -- watching: the camera follows their character instead of yours (one at a time)
+    local function setWatch(plr)
+        Live.watching = plr
+        local cam = workspace.CurrentCamera
+        local char = plr and plr.Character or player.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        if hum then cam.CameraSubject = hum end
+        for p, h in pairs(playerCards) do
+            if h.SetWatching then h:SetWatching(p == plr) end
+        end
+    end
+    Live.stopWatching = function() if Live.watching then setWatch(nil) end end
+    track(player.CharacterAdded:Connect(function()
+        -- your own respawn snaps the camera back to you; keep watching
+        task.wait(0.5)
+        if Live.watching then setWatch(Live.watching) end
+    end))
+    track(Players.PlayerRemoving:Connect(function(plr)
+        if plr == Live.watching then setWatch(nil); UI.notify(plr.DisplayName .. " left") end
+    end))
+    gui.Destroying:Connect(function() if Live.watching then pcall(setWatch, nil) end end)
+
     local function rebuild()
         UI.clearDynamic(secPlayers)
         table.clear(playerCards)
@@ -3276,8 +3350,10 @@ do (function()
                 sub = "@" .. plr.Name, placeholder = string.upper(string.sub(plr.DisplayName, 1, 2)),
                 button = "Teleport", dynamic = true,
                 callback = function() tpToPlayer(plr) end,
+                eye = function() setWatch(Live.watching ~= plr and plr or nil) end,
             })
             h.player = plr
+            if Live.watching == plr then task.defer(function() h:SetWatching(true) end) end
             playerCards[plr] = h
             if plr.Character then UI.queueThumb(function() h:SetThumb(plr.Character, true) end) end
             task.spawn(function()
@@ -3300,6 +3376,7 @@ do (function()
     local function hookPlayer(plr)
         if plr == player then return end
         track(plr.CharacterAdded:Connect(function(char)
+            if Live.watching == plr then task.wait(0.3); setWatch(plr) end
             task.wait(1.5) -- let the avatar finish loading its clothes / accessories
             local h = playerCards[plr]
             if h then h:SetThumb(char, true) end
@@ -4032,6 +4109,34 @@ do (function()
                 L.GlobalShadows = Live.shadowsWere
             end
         end })
+
+    -- Eye Saver: a dark layer over the game (under this menu), and optionally switch the 3D
+    -- view off while Roblox isn't the window you're using
+    local UIS = game:GetService("UserInputService")
+    local shade = create("Frame", {
+        Name = "EyeSaver", Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0),
+        BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 0, Active = false, Parent = gui,
+    })
+    local focused, dim = true, 0
+    local function paint()
+        local a = dim / 100
+        if S.tabBlack and not focused then a = 1 end
+        TweenService:Create(shade, TweenInfo.new(0.35), { BackgroundTransparency = 1 - a }):Play()
+        local render = not (S.tabPause and not focused)
+        pcall(function() RunService:Set3dRenderingEnabled(render) end)
+    end
+    track(UIS.WindowFocusReleased:Connect(function() focused = false; paint() end))
+    track(UIS.WindowFocused:Connect(function() focused = true; paint() end))
+    gui.Destroying:Connect(function() pcall(function() RunService:Set3dRenderingEnabled(true) end) end)
+    local cE = Card(secServers, "Eye Saver")
+    Slider(cE, { title = "Dim the game", min = 0, max = 85, step = 5, default = 0, flag = "eyeDim",
+        format = function(v) return v .. "%" end, callback = function(v) dim = v; paint() end })
+    Toggle(cE, { title = "Black screen when tabbed out", default = false, flag = "tabBlack",
+        callback = function(v) S.tabBlack = v; paint() end })
+    Toggle(cE, { title = "Stop drawing 3D when tabbed out", default = false, flag = "tabPause",
+        callback = function(v) S.tabPause = v; paint() end })
+    Label(cE, { text = "The menu stays bright. Stopping 3D also saves\nGPU; the farm keeps running either way.",
+        color = THEME.sub, size = 10, wrap = true, height = 26 })
 end)() end
 
 -- ===== Player Watch (replaces the separate autowarn script) =====
@@ -4162,9 +4267,10 @@ do (function()
     local function add(field, key, amount)
         for _, t in ipairs({ session, saved.total, bucket() }) do
             if key then
+                t[field] = t[field] or {}
                 t[field][key] = (t[field][key] or 0) + amount
             else
-                t[field] = t[field] + amount
+                t[field] = (t[field] or 0) + amount
             end
         end
     end
@@ -4820,7 +4926,8 @@ do (function()
             end
             local sky = Lighting:FindFirstChild("SPTSSky") or Instance.new("Sky")
             sky.Name = "SPTSSky"
-            local old = stashed[1]
+            local old
+            for _, ch in ipairs(stashed) do if ch:IsA("Sky") then old = ch break end end
             if old then
                 sky.CelestialBodiesShown, sky.StarCount = old.CelestialBodiesShown, old.StarCount
                 sky.SunAngularSize, sky.MoonAngularSize = old.SunAngularSize, old.MoonAngularSize
