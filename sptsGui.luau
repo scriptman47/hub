@@ -12,6 +12,10 @@
 
 if game.PlaceId ~= 2202352383 then return end
 -- start as soon as the game is ready instead of a fixed 5 second wait
+do
+    local g = (getgenv and getgenv()) or _G
+    g.SPTSLoading = true
+end
 if not game:IsLoaded() then game.Loaded:Wait() end
 do (function()
     local lp = game:GetService("Players").LocalPlayer
@@ -4461,8 +4465,10 @@ do (function()
             popup.Visible = true
             popup.Size = UDim2.fromOffset(0, 30)
             tw(popup, 0.3, { Size = UDim2.fromOffset(8 + n * 30, 30) })
+            tw(Live.infoName, 0.2, { TextTransparency = 1 })
         else
             tw(popup, 0.2, { Size = UDim2.fromOffset(0, 30) })
+            tw(Live.infoName, 0.25, { TextTransparency = 0 })
             task.delay(0.2, function() if not popupOpen then popup.Visible = false end end)
         end
     end
@@ -4495,7 +4501,8 @@ do (function()
                     elseif r and r.StatusCode == 409 then
                         task.wait(3) -- someone else just wrote it: read again
                     else
-                        UI.log("[shared] upload failed: HTTP " .. tostring(r and r.StatusCode))
+                        UI.log("[shared] upload failed: HTTP " .. tostring(r and r.StatusCode) .. " "
+                            .. string.sub(tostring(r and r.Body or ""), 1, 160))
                         Live.board = board
                         break
                     end
@@ -4601,7 +4608,8 @@ end)
 local queueTp = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
 -- skipped if auto-execute already started it; otherwise the saved file, or the GitHub copy
 local RELOAD_CODE = string.format([[
-task.wait(3)
+if not game:IsLoaded() then game.Loaded:Wait() end
+task.wait(6)
 local g = (getgenv and getgenv()) or _G
 if g.SPTSUnload or g.SPTSLoading then return end
 if isfile and isfile(%q) then
