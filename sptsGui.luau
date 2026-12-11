@@ -57,6 +57,11 @@ function Live.push(key, value)
     local now = os.clock()
     local last = list[#list]
     if last and value < last[2] then table.clear(list) end -- reset / rebirth: start over
+    -- exact gain of a single tick (two ticks in a row) = the wiki's multiplier x area x presence
+    if last and value > last[2] and now - last[1] < 3 then
+        Live.tickGain = Live.tickGain or {}
+        Live.tickGain[key] = value - last[2]
+    end
     table.insert(list, { now, value })
     while #list > 2 and now - list[1][1] > 90 do table.remove(list, 1) end
 end
@@ -1874,23 +1879,6 @@ function Farm.duration(sec)
     return string.format("%dd %dh", math.floor(h / 24), h % 24)
 end
 
--- Smoothed rate: ticks don't arrive perfectly evenly, so the raw rate wobbles a few %.
--- An average over ~1-2 minutes keeps the estimate steady but still follows real changes
--- (a new dumbbell or area resets it straight away because the rate jumps a lot).
-Farm.smoothed = {}
-function Farm.smoothRate(key)
-    local raw = Live.rate(key)
-    if not raw or raw <= 0 then Farm.smoothed[key] = nil; return raw end
-    local cur = Farm.smoothed[key]
-    if not cur or raw > cur * 1.5 or raw < cur / 1.5 then
-        cur = raw
-    else
-        cur = cur * 0.97 + raw * 0.03 -- updated every 0.5s
-    end
-    Farm.smoothed[key] = cur
-    return cur
-end
-
 Farm.TICK = { FS = 0.75, BT = 1.25, PP = 1.5 }
 
 -- Passive tokens are a flat 500 per minute (none in the Safe Zone)
@@ -1898,34 +1886,69 @@ function Farm.tokensFor(sec)
     return 500 / 60 * sec
 end
 
--- Text for the bottom bar: "Dumbbell 4 in 2h 05m (+65K tokens)"
-function Farm.etaText(key, value, questStat, questMax)
-    if not key or key == "FSBT" or not value then return nil end
-    local _, perTick, tickSec = Live.rate(key)
-    local perSec = Farm.smoothRate(key)
-    -- Known tick lengths: FS 0.75s, BT 1.25s, PP 1.5s. With those, time = (goal - now) /
-    -- gain per tick x tick length, which doesn't wobble. If the measured ticks are much slower
-    -- (dying / respawning, travelling), the measured rate is used since it includes that downtime.
-    local fixed = Farm.TICK[key]
-    if fixed and perTick and perTick > 0 and tickSec and tickSec < fixed * 1.3 then
-        perSec, tickSec = perTick / fixed, fixed
+-- Gain per second for a stat by the wiki's formula: gain per tick / tick length. Gain per tick is
+-- the exact amount of your last tick (so presences, passes etc. are in it). FS/BT/PP use the
+-- known tick lengths; MS/JF use the measured one. Remembered per stat, so a quest can be
+-- estimated for stats you aren't training right now (from the last time you trained them).
+function Farm.statRate(key)
+    local g = Live.tickGain and Live.tickGain[key]
+    if not g or g <= 0 then return nil end
+    local tick = Farm.TICK[key]
+    local _, _, measured = Live.rate(key)
+    if measured then
+        Farm.measuredTick = Farm.measuredTick or {}
+        Farm.measuredTick[key] = measured
     end
-    local lines = {}
-    local function add(req, name)
-        if not req then return end
-        if not perSec or perSec <= 0 then
-            table.insert(lines, string.format("%s at %s (measuring...)", name, formatNum(req)))
-            return
+    measured = Farm.measuredTick and Farm.measuredTick[key]
+    if not tick then tick = measured end
+    if not tick then return nil end
+    -- dying / respawning between ticks (death training): include that downtime
+    if Farm.TICK[key] and measured and measured > Farm.TICK[key] * 1.3 then tick = measured end
+    return g / tick, g, tick
+end
+
+-- Main quest: every unfinished "Train <stat>" task, trained one after another
+function Farm.questText()
+    if not UI.mainQuestTasks then return nil end
+    local tasks = UI.mainQuestTasks()
+    if #tasks == 0 then return nil end
+    local total, unknown = 0, {}
+    for _, t in ipairs(tasks) do
+        local key = STAT_KEY_BY_NAME[t.stat]
+        local rate = key and Farm.statRate(key)
+        if rate then
+            total = total + (t.max - t.cur) / rate
+        else
+            table.insert(unknown, key or t.stat)
         end
-        local sec = (req - value) / perSec
-        table.insert(lines, string.format("%s in %s (+%s tokens)", name, Farm.duration(sec), formatNum(Farm.tokensFor(sec))))
     end
-    if questStat and STAT_KEY_BY_NAME[questStat] == key and questMax then add(questMax, "Quest") end
-    add(Farm.nextGoal(key, value))
-    if #lines == 0 then return nil end
+    local txt = "Main quest in " .. Farm.duration(total) .. " (+" .. formatNum(Farm.tokensFor(total)) .. " tokens)"
+    if #unknown > 0 then txt = txt .. " + " .. table.concat(unknown, "/") .. " not trained yet" end
+    return txt
+end
+
+-- Text for the bottom bar: "Dumbbell 4 in 2h 05m (+62.5K tokens)"
+function Farm.etaText(key, value)
+    if not key or key == "FSBT" or not value then return nil end
+    local lines = {}
+    local perSec, perTick, tick = Farm.statRate(key)
+    local req, name = Farm.nextGoal(key, value)
+    if req then
+        if perSec then
+            local sec = (req - value) / perSec
+            table.insert(lines, string.format("%s in %s (+%s tokens)", name, Farm.duration(sec), formatNum(Farm.tokensFor(sec))))
+        else
+            table.insert(lines, string.format("%s at %s (measuring...)", name, formatNum(req)))
+        end
+    end
+    if S.questTrain then
+        local q = Farm.questText()
+        if q then table.insert(lines, q) end
+    end
     if perTick then
-        table.insert(lines, string.format("+%s / tick, %.2fs per tick", formatNum(perTick), tickSec))
+        table.insert(lines, string.format("+%s / tick, %.2fs per tick", formatNum(perTick), tick))
     end
+    if #lines == 0 then return nil end
     return table.concat(lines, "\n")
 end
 
@@ -3579,6 +3602,31 @@ local function mainQuestStat()
     return fallback, fallbackMax
 end
 UI.mainQuestStat = mainQuestStat
+-- every unfinished training task on the main quest: { stat, cur, max }
+UI.mainQuestTasks = function()
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local qf = sg and sg:FindFirstChild("MainQuestFrame")
+    local started, all = {}, {}
+    for _, f in ipairs(qf and qf:GetChildren() or {}) do
+        local q, prog = f:FindFirstChild("QuestTxt"), f:FindFirstChild("ProgTxt")
+        if string.match(f.Name, "^MaxFrame%d+$") and q and prog and q:IsA("TextLabel") and prog:IsA("TextLabel") then
+            local a, b = string.match(prog.Text, "^(.-)/(.*)$")
+            local cur, max = parseStat(a or ""), parseStat(b or "")
+            if cur and max and cur < max then
+                for _, stat in ipairs(QUEST_STATS) do
+                    if string.find(q.Text, stat, 1, true) then
+                        local t = { stat = stat, cur = cur, max = max }
+                        table.insert(all, t)
+                        if cur > 0 then table.insert(started, t) end
+                    end
+                end
+            end
+        end
+    end
+    -- pages still at 0 can be leftovers, so use the in-progress ones when there are any
+    return #started > 0 and started or all
+end
 local function hasTool(name)
     local char = player.Character
     local bp = player:FindFirstChild("Backpack")
@@ -4388,9 +4436,15 @@ task.spawn(function()
         local fkey = STAT_KEY_BY_NAME[S.farmStat]
         local eta
         if Farm.trainKey and S.farmOn then
-            local qStat, qMax
-            if S.questTrain and UI.mainQuestStat then qStat, qMax = UI.mainQuestStat() end
-            eta = Farm.etaText(Farm.trainKey, stats[Farm.trainKey], qStat, qMax)
+            -- recalculated every 10s (or straight away when what you're training changes)
+            if os.clock() - (Farm.etaAt or 0) >= 10 or Farm.etaKey ~= Farm.trainKey or not Farm.etaCache then
+                Farm.etaAt, Farm.etaKey = os.clock(), Farm.trainKey
+                Farm.etaCache = Farm.etaText(Farm.trainKey, stats[Farm.trainKey])
+                if Farm.etaCache and string.find(Farm.etaCache, "measuring", 1, true) then Farm.etaAt = 0 end
+            end
+            eta = Farm.etaCache
+        else
+            Farm.etaCache = nil
         end
         if eta then
             farmNextLbl:Set(eta)
