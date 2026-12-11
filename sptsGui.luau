@@ -4623,8 +4623,12 @@ local function loadConfig(quiet)
         UI.notify("Config file is broken")
         return false
     end
+    -- one bad setting must not stop the rest from loading (that left zqxm3's farm off)
     for k, v in pairs(data) do
-        if Flags[k] then Flags[k]:Set(v) end
+        if Flags[k] then
+            local ok, err = pcall(function() Flags[k]:Set(v) end)
+            if not ok then UI.log("[config] couldn't load " .. k .. ": " .. tostring(err)) end
+        end
     end
     if not quiet then UI.notify("Loaded config for " .. player.Name) end
     return true
