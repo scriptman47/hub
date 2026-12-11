@@ -159,6 +159,49 @@ local function getRoot()
     return char and char:FindFirstChild("HumanoidRootPart")
 end
 
+-- Auto-rejoin when joining goes wrong (only sky, no map / menus). Started first thing, so it
+-- still works if anything later in the script breaks. It checks for 5s after the script
+-- starts: character, the game's menus actually showing on screen, and the camera being on you.
+task.spawn(function()
+    local REJOIN_FILE = "SPTSGui/autorejoin_" .. player.UserId .. ".txt"
+    local function problem()
+        local char = player.Character
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        if not root then return "no character" end
+        local pg = player:FindFirstChild("PlayerGui")
+        local sg = pg and pg:FindFirstChild("ScreenGui")
+        if not (sg and sg.Enabled) then return "no game menus" end
+        local btn = sg:FindFirstChild("MenuBtn")
+        if btn and btn.AbsoluteSize.X < 1 then return "menus not drawn" end
+        local cam = workspace.CurrentCamera
+        if not cam then return "no camera" end
+        if cam.CameraType ~= Enum.CameraType.Scriptable then
+            if not cam.CameraSubject then return "camera not on you" end
+            if (cam.CFrame.Position - root.Position).Magnitude > 1500 then return "camera far away" end
+        end
+        return nil
+    end
+    task.wait(3)
+    local why
+    for _ = 1, 3 do -- must be wrong at 3s, 4s and 5s
+        why = problem()
+        if not why or S.autoRejoin == false or S.Unloaded then return end
+        task.wait(1)
+    end
+    why = problem()
+    if not why then return end
+    local ok, last = pcall(readfile, REJOIN_FILE)
+    if ok and tonumber(last) and os.time() - tonumber(last) < 120 then
+        warn("[SPTS] join looks broken (" .. why .. ") but already auto-rejoined recently")
+        return
+    end
+    pcall(writefile, REJOIN_FILE, tostring(os.time()))
+    warn("[SPTS] join looks broken (" .. why .. ") - rejoining")
+    pcall(function()
+        game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId, game.JobId, player)
+    end)
+end)
+
 local function waitForChildTimeout(parent, name, timeout)
     local t0 = os.clock()
     local found = parent and parent:FindFirstChild(name)
@@ -4118,6 +4161,11 @@ do (function()
         return out
     end
 
+    -- same colours as the stats bar (that table lives inside the bar's own block)
+    local STAT_COLOURS = {
+        TP = Color3.fromRGB(255, 255, 255), FS = Color3.fromRGB(255, 35, 35), BT = Color3.fromRGB(255, 92, 60),
+        PP = Color3.fromRGB(70, 150, 255), MS = Color3.fromRGB(70, 220, 110), JF = Color3.fromRGB(255, 215, 40),
+    }
     -- one panel per card: a row per line, name on the left, value on the right
     local function grid(card, names)
         local f = itemBase(card, 143)
@@ -4126,7 +4174,7 @@ do (function()
         local h = math.floor(135 / #names)
         for i, name in ipairs(names) do
             local y = 4 + (i - 1) * h
-            local col = STAT_COLORS[name] or THEME.sub
+            local col = STAT_COLOURS[name] or THEME.sub
             text(f, {
                 Position = UDim2.fromOffset(12, y), Size = UDim2.new(0.45, -12, 0, h), TextSize = 12,
                 Font = Enum.Font.GothamBold, TextColor3 = col, Text = name,
@@ -4569,42 +4617,8 @@ do (function()
     Button(cR, { title = "Rejoin this server", sub = "Same server, script reloads after", callback = rejoin })
     Toggle(cR, { title = "Auto-rejoin if the map doesn't load", default = true, flag = "autoRejoin",
         callback = function(v) S.autoRejoin = v end })
-    Label(cR, { text = "Rejoins when your character or the game's\nmenus are still missing 5s after joining.", color = THEME.sub,
+    Label(cR, { text = "Rejoins when your character or the game's\nmenus or camera are wrong 5s after joining.", color = THEME.sub,
         size = 10, wrap = true })
-    task.spawn(function()
-        local REJOIN_FILE = CFG_DIR .. "/autorejoin_" .. player.UserId .. ".txt"
-        local t0 = os.clock()
-        while os.clock() - t0 < 3 do
-            task.wait(1)
-            if S.Unloaded then return end
-        end
-        local function loaded()
-            local char = player.Character
-            local root = char and char:FindFirstChild("HumanoidRootPart")
-            local pg = player:FindFirstChild("PlayerGui")
-            local sg = pg and pg:FindFirstChild("ScreenGui")
-            return root ~= nil and sg ~= nil and sg.Enabled
-        end
-        -- must stay missing from 3s to 5s (so a respawn at the wrong moment doesn't count)
-        for _ = 1, 2 do
-            if loaded() or S.autoRejoin == false or S.Unloaded then return end
-            task.wait(1)
-        end
-        if loaded() then return end
-        -- don't loop: at most one automatic rejoin every 2 minutes
-        if canFS then
-            local ok, last = pcall(readfile, REJOIN_FILE)
-            if ok and tonumber(last) and os.time() - tonumber(last) < 120 then
-                UI.log("[rejoin] map didn't load, but already auto-rejoined recently")
-                return
-            end
-            pcall(writefile, REJOIN_FILE, tostring(os.time()))
-        end
-        UI.log("[rejoin] character / menus missing after 5s, rejoining")
-        UI.notify("Map didn't load - rejoining")
-        task.wait(1)
-        rejoin()
-    end)
 
     local cT = Card(secSettings, "Travel")
     Cycle(cT, { title = "Style", values = { "Tween", "Fly" }, default = "Tween", flag = "travelStyle",
