@@ -61,6 +61,13 @@ function Live.push(key, value)
     if last and value > last[2] and now - last[1] < 3 then
         Live.tickGain = Live.tickGain or {}
         Live.tickGain[key] = value - last[2]
+        -- separately: the gain while this stat is the one the autofarm is training (at its
+        -- best spot). Side gains, like PP from meditating in a BT pool, are much smaller and
+        -- would make the main quest estimate far too long.
+        if Live.trainKey == key then
+            Live.farmGain = Live.farmGain or {}
+            Live.farmGain[key] = value - last[2]
+        end
     end
     table.insert(list, { now, value })
     while #list > 2 and now - list[1][1] > 90 do table.remove(list, 1) end
@@ -1890,8 +1897,9 @@ end
 -- the exact amount of your last tick (so presences, passes etc. are in it). FS/BT/PP use the
 -- known tick lengths; MS/JF use the measured one. Remembered per stat, so a quest can be
 -- estimated for stats you aren't training right now (from the last time you trained them).
-function Farm.statRate(key)
-    local g = Live.tickGain and Live.tickGain[key]
+function Farm.statRate(key, farmedOnly)
+    local g = (farmedOnly and Live.farmGain or Live.tickGain)
+    g = g and g[key]
     if not g or g <= 0 then return nil end
     local tick = Farm.TICK[key]
     local _, _, measured = Live.rate(key)
@@ -1915,7 +1923,7 @@ function Farm.questText()
     local total, unknown = 0, {}
     for _, t in ipairs(tasks) do
         local key = STAT_KEY_BY_NAME[t.stat]
-        local rate = key and Farm.statRate(key)
+        local rate = key and Farm.statRate(key, true)
         if rate then
             total = total + (t.max - t.cur) / rate
         else
@@ -3802,6 +3810,7 @@ task.spawn(function()
             end
             local key = STAT_KEY_BY_NAME[statName]
             Farm.trainKey = key
+            Live.trainKey = key
             local value = readStat(key == "FSBT" and "BT" or key)
             local root = getRoot()
             if not value then
@@ -3907,6 +3916,7 @@ task.spawn(function()
         else
             Farm.status = "Off"
             Farm.trainKey = nil
+            Live.trainKey = nil
         end
         task.wait(waitTime)
     end
