@@ -1,0 +1,3693 @@
+--[[
+    SPTS GUI  (custom dock UI, no Fluent)
+    RightShift ........ open / close the dock
+    Mouse wheel ....... slide between cards (while the mouse is over the dock)
+    A / D or Left / Right . slide between cards
+    Click a dim card .. jump to it
+
+    Edit the TRAINING table below if an area's requirement is wrong:
+    the autofarm always picks the LAST area in each list whose `req` you meet,
+    so keep each list ordered worst -> best.
+]]
+
+if game.PlaceId ~= 2202352383 then return end
+-- start as soon as the game is ready instead of a fixed 5 second wait
+if not game:IsLoaded() then game.Loaded:Wait() end
+do (function()
+    local lp = game:GetService("Players").LocalPlayer
+    local pg = lp:WaitForChild("PlayerGui", 30)
+    local sg = pg and pg:WaitForChild("ScreenGui", 30)
+    -- the menus the script reads (stats, quests, packs) live in here
+    if sg then sg:WaitForChild("MenuFrame", 15) end
+end)() end
+
+local genv = (getgenv and getgenv()) or _G
+if genv.SPTSUnload then pcall(genv.SPTSUnload) end
+
+------------------------------------------------------------------------
+-- Services
+------------------------------------------------------------------------
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local CAS = game:GetService("ContextActionService")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local player = Players.LocalPlayer
+local Remote = ReplicatedStorage:WaitForChild("RemoteEvent")
+
+local function fire(...)
+    Remote:FireServer({ ... })
+end
+
+-- The server tells us directly when invisibility starts/ends and when shards change
+-- (seen in the remote log), which is more reliable than reading parts or menu text.
+local Live = { invisible = nil, shards = nil }
+Remote.OnClientEvent:Connect(function(msg)
+    if type(msg) ~= "table" then return end
+    local name = msg[1]
+    if name == "Invisible" and msg[3] == player then
+        Live.invisible = msg[2] == true
+    elseif name == "Inv_Handler" and msg[2] == "ItemUpdated" and type(msg[3]) == "table" and msg[3].itemID == "Shard" then
+        Live.shards = tonumber(msg[3].amount)
+    end
+end)
+
+------------------------------------------------------------------------
+-- State
+------------------------------------------------------------------------
+local S = {
+    Unloaded = false,
+    -- died tp
+    diedtp = false, tpSpeed = 6, autoInvis = false,
+    fs = false, bt = false, pp = false, chains = false, dumbbell = false,
+    jp = true, ws = true,
+    -- autofarm
+    farmOn = false, farmStat = "Fist Strength", farmMode = "Tween", farmSpeed = 6, farmTrain = true,
+    -- npc
+    npcArea = nil, npcMode = "Melee", keyC = false, keyR = true, keyF = false, rspam = false, stayInvis = true,
+    useDumbbell = true, useChains = true, retreatHp = 35,
+    antiAfk = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true,
+    questMain = false, questDaily = false, questWeekly = false, questBusy = false,
+    shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
+    openPack = 1, openAmount = 1, keepShards = "Off", skPunch = true, skBullet = true,
+    claimCollection = false, claimIndex = false,
+}
+
+local Connections = {}
+local function track(conn)
+    table.insert(Connections, conn)
+    return conn
+end
+
+local function getRoot()
+    local char = player.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function waitForChildTimeout(parent, name, timeout)
+    local t0 = os.clock()
+    local found = parent and parent:FindFirstChild(name)
+    while not found and os.clock() - t0 < timeout do
+        task.wait(0.1)
+        found = parent and parent:FindFirstChild(name)
+    end
+    return found
+end
+
+------------------------------------------------------------------------
+-- Numbers / stats
+------------------------------------------------------------------------
+local SUFFIX = { k = 1e3, m = 1e6, b = 1e9, t = 1e12, qa = 1e15, qi = 1e18, sx = 1e21, sp = 1e24, oc = 1e27, no = 1e30 }
+local SUFFIX_ORDER = {
+    { "No", 1e30 }, { "Oc", 1e27 }, { "Sp", 1e24 }, { "Sx", 1e21 }, { "Qi", 1e18 },
+    { "Qa", 1e15 }, { "T", 1e12 }, { "B", 1e9 }, { "M", 1e6 }, { "k", 1e3 },
+}
+
+-- "Psychic Power: 1.25Qa" -> 1.25e15  (label text before the number is ignored)
+local function parseStat(text)
+    if type(text) ~= "string" then return nil end
+    text = text:gsub("<[^>]->", ""):gsub(",", "")
+    for num, suf in string.gmatch(text, "(%d+%.?%d*)%s*(%a*)") do
+        local n = tonumber(num)
+        if n then
+            return n * (SUFFIX[suf:lower()] or 1)
+        end
+    end
+    return nil
+end
+
+local function formatNum(n)
+    if not n then return "?" end
+    for _, p in ipairs(SUFFIX_ORDER) do
+        if n >= p[2] then
+            local v = n / p[2]
+            if v >= 100 then
+                return string.format("%d", math.floor(v)) .. p[1]
+            end
+            return string.format("%.3g", v) .. p[1]
+        end
+    end
+    return tostring(math.floor(n))
+end
+
+local STAT_LABELS = { FS = "FSTxt", BT = "BTTxt", PP = "PPTxt", JF = "JFTxt", MS = "MSTxt" }
+-- Fast path: the game keeps your exact stats in its own _G.ClientPlrData table (see its
+-- input script). Reading that is a plain table lookup, no text parsing. Falls back to the
+-- menu labels if the executor has no getrenv or the table isn't there yet.
+local DATA_FIELDS = { FS = "FistStrength", BT = "BodyToughness", PP = "PsychicPower", MS = "MovementSpeed", JF = "JumpForce" }
+local gameG = nil
+local function plrData()
+    if not gameG then
+        if type(getrenv) ~= "function" then return nil end
+        local ok, env = pcall(getrenv)
+        gameG = ok and type(env) == "table" and env._G or nil
+        if not gameG then return nil end
+    end
+    local d = gameG.ClientPlrData
+    return type(d) == "table" and d or nil
+end
+
+local function readStat(key)
+    local d = plrData()
+    local v = d and tonumber(d[DATA_FIELDS[key]])
+    if v then return v end
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local menu = sg and sg:FindFirstChild("MenuFrame")
+    local info = menu and menu:FindFirstChild("InfoFrame")
+    local lbl = info and info:FindFirstChild(STAT_LABELS[key])
+    if lbl and lbl:IsA("TextLabel") then
+        return parseStat(lbl.Text)
+    end
+    return nil
+end
+
+------------------------------------------------------------------------
+-- Training areas  (ordered worst -> best inside each stat)
+--   req      = stat needed (nil = never used by autofarm)
+--   pos      = exact standing position
+--   part     = workspace path used for the position (+ offset)
+--   esp      = workspace path highlighted in Guide mode
+--   thumb    = workspace path shown as the picture
+------------------------------------------------------------------------
+local V3 = Vector3.new
+-- zone = the game's real training volume (Map.Training_Collisions): used for "am I in it" checks,
+--        highlighting, and as the standing spot when no pos is given
+-- warn = the game's "Require : ..." sign (Map.Training_WarnBbGuis): requirement is read from it live
+local C = "Map.Training_Collisions."
+local W = "Map.Training_WarnBbGuis."
+local TRAINING = {
+    { key = "FS", name = "Fist Strength", areas = {
+        { name = "Rock",       req = 0,    mult = "x10", zone = C .. "FistStrength.TrainingArea_2",
+          part = "Map.Training_Decorations.FistStrength.TrainingRock", offset = V3(0, 10, 0),
+          esp = "Map.Training_Decorations.FistStrength.TrainingRock",
+          thumb = "Map.Training_Decorations.FistStrength.TrainingRock" },
+        { name = "Crystal",    req = 0,    mult = "x100", zone = C .. "FistStrength.TrainingArea_3",
+          pos = V3(-2288, 1944, 1048),
+          esp = "Map.Training_Decorations.FistStrength.TrainingCrystal",
+          thumb = "Map.Training_Decorations.FistStrength.TrainingCrystal" },
+        { name = "Blue Star",  req = 1e9,  mult = "x1,000", zone = C .. "FistStrength.TrainingArea_4",
+          warn = W .. "FistStrength.StarFSTraining1",
+          part = "Map.TrainingArea.StarFSTraining1", offset = V3(0, 10, 0),
+          esp = "Map.TrainingArea.StarFSTraining1", thumb = "Map.TrainingArea.StarFSTraining1" },
+        { name = "Green Star", req = 1e11, mult = "x10,000", zone = C .. "FistStrength.TrainingArea_5",
+          warn = W .. "FistStrength.StarFSTraining2",
+          part = "Map.TrainingArea.StarFSTraining2", offset = V3(0, 10, 0),
+          esp = "Map.TrainingArea.StarFSTraining2", thumb = "Map.TrainingArea.StarFSTraining2" },
+        { name = "Red Star",   req = 1e13, mult = "x100,000", zone = C .. "FistStrength.TrainingArea_6",
+          warn = W .. "FistStrength.StarFSTraining3",
+          part = "Map.TrainingArea.StarFSTraining3", offset = V3(0, 10, 0),
+          esp = "Map.TrainingArea.StarFSTraining3", thumb = "Map.TrainingArea.StarFSTraining3" },
+    } },
+    { key = "BT", name = "Body Toughness", areas = {
+        { name = "Ice Bath",  req = 100, mult = "x5", zone = C .. "BodyToughness.Water", warn = W .. "BodyToughness.Water",
+          part = "Map.Training_Decorations.BodyToughness.ColdBath.Water", offset = V3(0, 3, 0),
+          esp = "Map.Training_Decorations.BodyToughness.ColdBath",
+          thumb = "Map.Training_Decorations.BodyToughness.ColdBath" },
+        { name = "Fire Bath", req = 1e4, mult = "x10", zone = C .. "BodyToughness.FirePart", warn = W .. "BodyToughness.FirePart",
+          pos = V3(357, 264, -494),
+          esp = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" },
+          thumb = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" } },
+        { name = "Iceberg",   req = 1e5, mult = "x20", zone = C .. "BodyToughness.IcePart", warn = W .. "BodyToughness.IcePart",
+          esp = { "Map.Training_Decorations.BodyToughness.IceMountain", C .. "BodyToughness.IcePart" },
+          thumb = "Map.Training_Decorations.BodyToughness.IceMountain" },
+        { name = "Tornado",   req = 1e6, mult = "x50", zone = C .. "BodyToughness.TornadoTouchPart",
+          warn = W .. "BodyToughness.TornadoTouchPart", pos = V3(-2300, 977, 1065),
+          esp = { "Map.Respawns.1", W .. "BodyToughness.TornadoTouchPart" },
+          thumb = "Map.Respawns.1" },
+        { name = "Volcano",   req = 1e7, mult = "x100", zone = C .. "BodyToughness.LavaPart", warn = W .. "BodyToughness.LavaPart",
+          pos = V3(-2011, 715, -1820),
+          esp = "Map.Training_Decorations.BodyToughness.Volcano",
+          thumb = "Map.Training_Decorations.BodyToughness.Volcano" },
+        { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
+          warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
+          esp = W .. "BodyToughness.GreenFirePart", thumb = W .. "BodyToughness.GreenFirePart" },
+        { name = "Green Acid",   req = 1e11, mult = "x40,000", zone = C .. "BodyToughness.AcidPart",
+          warn = W .. "BodyToughness.AcidPart",
+          esp = W .. "BodyToughness.AcidPart", thumb = W .. "BodyToughness.AcidPart" },
+        { name = "Red Acid",     req = 1e13, mult = "x800,000", zone = C .. "BodyToughness.LavaPart2",
+          warn = W .. "BodyToughness.LavaPart2",
+          esp = W .. "BodyToughness.LavaPart2", thumb = W .. "BodyToughness.LavaPart2" },
+    } },
+    { key = "PP", name = "Psychic Power", areas = {
+        { name = "Psychic 1M",    req = 1e6,    pos = V3(-2543, 5487, -538),
+          zone = C .. "PsychicPower.TrainingArea_3", warn = W .. "PsychicPower.PPTrainingPart1" },
+        { name = "Psychic 1B",    req = 1e9,    pos = V3(-2571, 5502, -450),
+          zone = C .. "PsychicPower.TrainingArea_4", warn = W .. "PsychicPower.PPTrainingPart2" },
+        { name = "Psychic 1T",    req = 1e12,   pos = V3(-2587, 5520, -506),
+          zone = C .. "PsychicPower.TrainingArea_5", warn = W .. "PsychicPower.PPTrainingPart3" },
+        { name = "Waterfall (1Qa)", req = 1e15, pos = V3(-2569, 5417, -499),
+          zone = C .. "PsychicPower.TrainingArea_6", warn = W .. "PsychicPower.PPTrainingPart4",
+          esp = "Map.Training_Decorations.PsychicPower.Waterfall",
+          thumb = "Map.Training_Decorations.PsychicPower.Waterfall" },
+        { name = "Psychic 100Qa", req = 1e17,   pos = V3(-2571, 5518, -542),
+          zone = C .. "PsychicPower.TrainingArea_7", warn = W .. "PsychicPower.TrainingArea_7" },
+        { name = "Psychic 10Qi",  req = 1e19,   pos = V3(-2589, 5517, -454),
+          zone = C .. "PsychicPower.TrainingArea_8", warn = W .. "PsychicPower.TrainingArea_8" },
+        { name = "Psychic 1Sx",   req = 1e21,   pos = V3(-2603, 5554, -562),
+          zone = C .. "PsychicPower.TrainingArea_9", warn = W .. "PsychicPower.TrainingArea_9" },
+        { name = "Psychic 250Sx", req = 2.5e23, pos = V3(-2640, 5571, -436),
+          zone = C .. "PsychicPower.TrainingArea_10", warn = W .. "PsychicPower.TrainingArea_10" },
+        { name = "Psychic 60Sp",  req = 6e25,   pos = V3(-2631, 5551, -505),
+          zone = C .. "PsychicPower.TrainingArea_11", warn = W .. "PsychicPower.TrainingArea_11" },
+        { name = "Psychic 15Oc",  req = 1.5e28, pos = V3(-2739, 5636, -535),
+          zone = C .. "PsychicPower.TrainingArea_12", warn = W .. "PsychicPower.TrainingArea_12" },
+    } },
+}
+local TRAINING_BY_KEY = {}
+for _, cat in ipairs(TRAINING) do TRAINING_BY_KEY[cat.key] = cat end
+
+local STAT_KEY_BY_NAME = { ["Fist Strength"] = "FS", ["Body Toughness"] = "BT", ["Psychic Power"] = "PP",
+    ["Movement Speed"] = "MS", ["Jump Force"] = "JF", ["Fist + Body (pool)"] = "FSBT" }
+local TRAIN_TOOLS = { FS = "Fist Training", BT = "Push Up", PP = "Meditate" }
+
+local function resolvePath(path)
+    if typeof(path) == "Instance" then return path end
+    if type(path) ~= "string" then return nil end
+    local cur = workspace
+    for seg in string.gmatch(path, "[^%.]+") do
+        cur = cur:FindFirstChild(seg)
+        if not cur then return nil end
+    end
+    return cur
+end
+
+-- A path, an Instance, or a list of either -> list of Instances that exist
+local function resolveMany(src)
+    local out = {}
+    if type(src) == "table" then
+        for _, p in ipairs(src) do
+            local i = resolvePath(p)
+            if i then table.insert(out, i) end
+        end
+    else
+        local i = resolvePath(src)
+        if i then table.insert(out, i) end
+    end
+    return out
+end
+
+local function instPosition(inst)
+    if inst:IsA("BasePart") then return inst.Position end
+    if inst:IsA("Model") then return inst:GetPivot().Position end
+    return nil
+end
+
+local function areaCFrame(area)
+    if area.pos then return CFrame.new(area.pos) end
+    local inst = resolvePath(area.part)
+    local p = inst and instPosition(inst)
+    if p then return CFrame.new(p + (area.offset or Vector3.zero)) end
+    -- no hand-picked spot: stand near the bottom of the game's own training volume
+    local z = resolvePath(area.zone)
+    if z and z:IsA("BasePart") then
+        local up = math.min(3, z.Size.Y / 2)
+        return CFrame.new(z.Position - Vector3.new(0, z.Size.Y / 2 - up, 0))
+    end
+    return nil
+end
+
+-- Is a point inside a training volume (with a little slack)?
+local function inZone(pos, zonePath, slack)
+    local z = resolvePath(zonePath)
+    if not (z and z:IsA("BasePart")) then return nil end
+    slack = slack or 2
+    local lp = z.CFrame:PointToObjectSpace(pos)
+    local h = z.Size / 2
+    return math.abs(lp.X) <= h.X + slack and math.abs(lp.Y) <= h.Y + slack + 3 and math.abs(lp.Z) <= h.Z + slack
+end
+
+-- Arrived = inside the area's real volume if we know it, otherwise within ARRIVE_DIST of the spot
+local function isAtSpot(pos, cf, zonePath)
+    local inside = zonePath and inZone(pos, zonePath)
+    if inside ~= nil then return inside end
+    return (pos - cf.Position).Magnitude <= 15
+end
+
+-- Read the live requirement from the game's own "Require : 100B+ Body Toughness" sign
+local function readWarnReq(path)
+    local part = resolvePath(path)
+    local bb = part and part:FindFirstChild("WarnBBGui")
+    local lbl = bb and bb:FindFirstChild("TextLabel")
+    if not lbl then return nil end
+    local raw = tonumber(lbl:GetAttribute("NumRaw"))
+    if raw then return raw end
+    local after = string.match(lbl.Text, ":(.*)$")
+    return after and parseStat(after) or nil
+end
+
+local function refreshRequirements()
+    for _, cat in ipairs(TRAINING) do
+        for _, a in ipairs(cat.areas) do
+            if a.warn then
+                local r = readWarnReq(a.warn)
+                if r and r > 0 then a.req = r end
+            end
+        end
+    end
+end
+pcall(refreshRequirements)
+
+local function bestArea(key, value, margin)
+    if not TRAINING_BY_KEY[key] then return nil end
+    local best = nil
+    for _, a in ipairs(TRAINING_BY_KEY[key].areas) do
+        if a.req and value >= a.req * (margin or 1) then best = a end
+    end
+    return best
+end
+
+------------------------------------------------------------------------
+-- Dumbbells (FS) and Chains (BT)  -- values from superpowertrainingsimulator.wiki
+------------------------------------------------------------------------
+-- FS needed for dumbbell (Weight) I..VII. Equipped with the "Fist Training2" tool.
+local DUMBBELLS = { 250e12, 30e15, 3e18, 300e18, 35e21, 3.5e24, 400e24 }
+
+-- BT needed in each BT area while wearing chain I..IV ("BTWeight" tool).
+-- Same order as the BT areas above: Ice, Fire, Iceberg, Tornado, Volcano, Hellfire, Green, Red.
+local CHAINS = {
+    { 25e12, 66.25e12, 175.5e12, 465.2e12, 1.232e15, 3.267e15, 8.657e15, 22.94e15 },
+    { 60e15, 159e15, 421.3e15, 1.116e18, 2.958e18, 7.841e18, 20.77e18, 55.06e18 },
+    { 150e18, 397.5e18, 1.053e21, 2.791e21, 7.397e21, 19.60e21, 51.94e21, 137.6e21 },
+    { 399.9e21, 1.059e24, 2.808e24, 7.443e24, 19.72e24, 52.27e24, 138.5e24, 367.0e24 },
+}
+
+-- Dumbbells work anywhere, so FS dumbbell training goes to this hidden spot.
+-- Paste the coordinates here, e.g.  V3(123, 45, -678).  nil = train where you stand.
+local FS_DUMBBELL_SPOT = V3(-360, 229, 1225)
+
+-- Movement weights 1..9 (100 LB .. 10M TON): { MS needed, JF needed }  -- wiki
+local WEIGHTS = {
+    { 0, 500 }, { 5e3, 1e4 }, { 1e4, 2e4 }, { 5e4, 5e4 }, { 2.5e5, 2.5e5 },
+    { 1e6, 1e6 }, { 5e6, 5e6 }, { 2.5e7, 2.5e7 }, { 1e8, 1e8 },
+}
+
+-- Heaviest movement weight your MS *and* JF allow
+local function bestWeight()
+    local ms, jf = readStat("MS"), readStat("JF")
+    if not ms or not jf then return nil end
+    local best
+    for i, w in ipairs(WEIGHTS) do
+        if ms >= w[1] and jf >= w[2] then best = i end
+    end
+    return best
+end
+
+-- Heaviest dumbbell your FS allows
+local function bestDumbbell(fs)
+    fs = fs or readStat("FS")
+    if not fs then return nil end
+    local best
+    for i, req in ipairs(DUMBBELLS) do
+        if fs >= req then best = i end
+    end
+    return best
+end
+
+-- Heaviest chain you can wear (a chain can only be worn from its Ice Bath requirement)
+local function bestChain(bt)
+    bt = bt or readStat("BT")
+    if not bt then return nil end
+    local best
+    for c, reqs in ipairs(CHAINS) do
+        if bt >= reqs[1] then best = c end
+    end
+    return best
+end
+
+local function nextArea(key, value)
+    if not TRAINING_BY_KEY[key] then return nil end
+    local nxt = nil
+    for _, a in ipairs(TRAINING_BY_KEY[key].areas) do
+        if a.req and value < a.req and (not nxt or a.req < nxt.req) then nxt = a end
+    end
+    return nxt
+end
+
+------------------------------------------------------------------------
+-- Noclip (reference counted so features don't fight each other)
+------------------------------------------------------------------------
+local Noclip = { reasons = {}, conn = nil }
+local COLLIDE_PARTS = { Head = true, Torso = true, UpperTorso = true, LowerTorso = true }
+function Noclip.set(reason, on)
+    Noclip.reasons[reason] = on and true or nil
+    local any = next(Noclip.reasons) ~= nil
+    if any and not Noclip.conn then
+        Noclip.conn = RunService.Stepped:Connect(function()
+            local c = player.Character
+            if not c then return end
+            for _, p in ipairs(c:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end)
+    elseif not any and Noclip.conn then
+        Noclip.conn:Disconnect()
+        Noclip.conn = nil
+        local c = player.Character
+        if c then
+            for _, p in ipairs(c:GetDescendants()) do
+                if p:IsA("BasePart") and COLLIDE_PARTS[p.Name] then p.CanCollide = true end
+            end
+        end
+    end
+end
+
+------------------------------------------------------------------------
+-- Tween travel (same stutter-tween as before)
+------------------------------------------------------------------------
+-- slider 6..20 (higher = slower), same mapping the old DiedTP slider used
+local function sliderDuration(v)
+    return 4 / (26 - v)
+end
+
+local function tweenTo(part, targetCFrame, duration)
+    local tw = TweenService:Create(part, TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out), { CFrame = targetCFrame })
+    tw:Play()
+    for _ = 1, 3 do
+        task.wait(duration / 12)
+        if tw.PlaybackState ~= Enum.PlaybackState.Playing then break end
+        tw:Pause()
+        task.wait(0.01)
+        tw:Play()
+    end
+    local t0 = os.clock()
+    while tw.PlaybackState == Enum.PlaybackState.Playing and os.clock() - t0 < duration + 1 do
+        task.wait()
+    end
+    return tw
+end
+
+local travelling = false
+local function travelTo(cf, sliderValue)
+    local root = getRoot()
+    if not root or travelling then return false end
+    travelling = true
+    Noclip.set("travel", true)
+    root.Anchored = true
+    tweenTo(root, cf, sliderDuration(sliderValue))
+    if root.Parent then
+        root.CFrame = cf
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.Anchored = false
+    end
+    Noclip.set("travel", false)
+    travelling = false
+    return true
+end
+
+------------------------------------------------------------------------
+-- GUI root
+------------------------------------------------------------------------
+local RGB = Color3.fromRGB
+-- Each theme needs distinct colours per role (that's how live re-theming finds them).
+local THEMES = {
+    Midnight = {
+        bg = RGB(9, 10, 14), card = RGB(19, 21, 28), cardFocus = RGB(27, 30, 40),
+        item = RGB(31, 34, 45), itemHover = RGB(41, 45, 59), accent = RGB(90, 180, 255),
+        text = RGB(236, 238, 243), sub = RGB(138, 144, 158), off = RGB(52, 56, 70),
+        good = RGB(110, 220, 140), bad = RGB(240, 110, 110),
+        panelTop = RGB(26, 29, 40), panelBottom = RGB(12, 13, 18),
+    },
+    Slate = {
+        bg = RGB(14, 15, 21), card = RGB(36, 40, 54), cardFocus = RGB(46, 51, 68),
+        item = RGB(54, 59, 78), itemHover = RGB(66, 72, 94), accent = RGB(92, 182, 255),
+        text = RGB(237, 239, 244), sub = RGB(150, 155, 168), off = RGB(64, 68, 82),
+        good = RGB(110, 221, 140), bad = RGB(240, 111, 110),
+        panelTop = RGB(78, 88, 118), panelBottom = RGB(50, 56, 76),
+    },
+    Ocean = {
+        bg = RGB(6, 14, 18), card = RGB(13, 30, 37), cardFocus = RGB(18, 41, 50),
+        item = RGB(22, 47, 57), itemHover = RGB(30, 60, 72), accent = RGB(64, 214, 200),
+        text = RGB(228, 243, 242), sub = RGB(128, 160, 164), off = RGB(42, 66, 74),
+        good = RGB(112, 222, 141), bad = RGB(241, 112, 110),
+        panelTop = RGB(18, 42, 52), panelBottom = RGB(7, 17, 22),
+    },
+    Crimson = {
+        bg = RGB(14, 8, 10), card = RGB(30, 16, 20), cardFocus = RGB(42, 22, 27),
+        item = RGB(48, 26, 32), itemHover = RGB(62, 33, 41), accent = RGB(255, 88, 104),
+        text = RGB(244, 234, 236), sub = RGB(168, 136, 142), off = RGB(72, 46, 52),
+        good = RGB(113, 223, 142), bad = RGB(255, 160, 90),
+        panelTop = RGB(44, 22, 28), panelBottom = RGB(16, 9, 11),
+    },
+    Violet = {
+        bg = RGB(11, 9, 17), card = RGB(24, 19, 36), cardFocus = RGB(33, 26, 50),
+        item = RGB(38, 30, 57), itemHover = RGB(49, 39, 73), accent = RGB(172, 122, 255),
+        text = RGB(239, 235, 246), sub = RGB(150, 140, 170), off = RGB(60, 52, 80),
+        good = RGB(114, 224, 143), bad = RGB(242, 113, 111),
+        panelTop = RGB(34, 27, 52), panelBottom = RGB(13, 11, 20),
+    },
+}
+local THEME_ORDER = { "Midnight", "Slate", "Ocean", "Crimson", "Violet" }
+local THEME = {}
+for k, v in pairs(THEMES.Midnight) do THEME[k] = v end
+
+-- Every Color3 property set through create() that matches a theme colour is remembered,
+-- so applyTheme() can recolour the whole UI live.
+local themed = {}
+local function colorRole(c)
+    for role, v in pairs(THEME) do
+        if v == c then return role end
+    end
+    return nil
+end
+
+local function create(class, props, children)
+    local inst = Instance.new(class)
+    for k, v in pairs(props or {}) do
+        if k ~= "Parent" then
+            inst[k] = v
+            if typeof(v) == "Color3" then
+                local role = colorRole(v)
+                if role then table.insert(themed, { inst, k, role }) end
+            end
+        end
+    end
+    for _, c in ipairs(children or {}) do c.Parent = inst end
+    if props and props.Parent then inst.Parent = props.Parent end
+    return inst
+end
+local function corner(r) return create("UICorner", { CornerRadius = UDim.new(0, r or 8) }) end
+local function stroke(color, transp, thick)
+    return create("UIStroke", { Color = color, Transparency = transp or 0.85, Thickness = thick or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+end
+local function tw(inst, t, props, style)
+    local x = TweenService:Create(inst, TweenInfo.new(t, style or Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props)
+    x:Play()
+    return x
+end
+local function text(parent, props)
+    local base = {
+        BackgroundTransparency = 1, Font = Enum.Font.GothamMedium, TextSize = 13,
+        TextColor3 = THEME.text, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd, Parent = parent,
+    }
+    for k, v in pairs(props) do base[k] = v end
+    return create("TextLabel", base)
+end
+
+local gui = create("ScreenGui", {
+    Name = "SPTSGui", ResetOnSpawn = false, IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 50,
+})
+do (function()
+    local parented = false
+    if gethui then parented = pcall(function() gui.Parent = gethui() end) end
+    if not parented then parented = pcall(function() gui.Parent = game:GetService("CoreGui") end) end
+    if not parented then gui.Parent = player:WaitForChild("PlayerGui") end
+end)() end
+
+------------------------------------------------------------------------
+-- Toasts
+------------------------------------------------------------------------
+local DOCK_H = 286
+local ITEM_H, ITEM_PAD = 32, 5
+local CARD_W, CARD_H = 270, 44 + ITEM_H * 4 + ITEM_PAD * 3 + 8
+local CARD_GAP = CARD_W + 14
+local UI = { sections = {}, cards = {}, index = 1, open = false }
+local Flags = {}
+
+local toast = text(gui, {
+    AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -24),
+    Size = UDim2.fromOffset(420, 30), BackgroundTransparency = 1, BackgroundColor3 = THEME.bg,
+    TextXAlignment = Enum.TextXAlignment.Center, TextTransparency = 1, ZIndex = 50,
+})
+corner(15).Parent = toast
+-- Session log written to workspace/SPTSGui/log_<UserId>.txt (handy for debugging)
+local LOG_FILE = "SPTSGui/log_" .. player.UserId .. ".txt"
+local logBuf = {}
+function UI.log(msg)
+    table.insert(logBuf, os.date("%H:%M:%S") .. "  " .. tostring(msg))
+end
+task.spawn(function()
+    if type(writefile) ~= "function" then return end
+    pcall(function()
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("SPTSGui") then makefolder("SPTSGui") end
+        writefile(LOG_FILE, "=== session " .. os.date("%Y-%m-%d %H:%M:%S") .. " ===\n")
+    end)
+    while gui.Parent do
+        task.wait(5)
+        if #logBuf > 0 then
+            local chunk = table.concat(logBuf, "\n") .. "\n"
+            table.clear(logBuf)
+            pcall(function()
+                if type(appendfile) == "function" then
+                    appendfile(LOG_FILE, chunk)
+                else
+                    writefile(LOG_FILE, (isfile(LOG_FILE) and readfile(LOG_FILE) or "") .. chunk)
+                end
+            end)
+        end
+    end
+end)
+
+local toastToken = 0
+function UI.notify(msg)
+    UI.log(msg)
+    toastToken = toastToken + 1
+    local my = toastToken
+    toast.Text = msg
+    toast.Position = UDim2.new(0.5, 0, 1, UI.open and -(DOCK_H + 26) or -24)
+    tw(toast, 0.2, { TextTransparency = 0, BackgroundTransparency = 0.15 })
+    task.delay(2.6, function()
+        if toastToken == my then tw(toast, 0.4, { TextTransparency = 1, BackgroundTransparency = 1 }) end
+    end)
+end
+
+------------------------------------------------------------------------
+-- Guide (arrow + ESP until you arrive)
+------------------------------------------------------------------------
+local ARRIVE_DIST = 15
+local Guide = { active = nil }
+
+local arrow = create("Frame", {
+    Name = "GuideArrow", AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(40, 40),
+    BackgroundTransparency = 1, Visible = false, Parent = gui,
+})
+for _, sign in ipairs({ 1, -1 }) do
+    create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(24, 6),
+        Position = UDim2.new(0.5, 2, 0.5, sign * 7), Rotation = sign * 40,
+        BackgroundColor3 = THEME.accent, BorderSizePixel = 0, Parent = arrow,
+    }, { corner(3) })
+end
+local arrowLabel = text(gui, {
+    AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(220, 18), Visible = false,
+    Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Center,
+    TextStrokeTransparency = 0.4,
+})
+
+function Guide.clear()
+    local g = Guide.active
+    Guide.active = nil
+    arrow.Visible = false
+    arrowLabel.Visible = false
+    if g then
+        if g.marker then g.marker:Destroy() end
+        if g.att0 then g.att0:Destroy() end
+    end
+end
+
+function Guide.set(id, label, cf, espPath, autoClear)
+    if Guide.active and Guide.active.id == id then return end
+    Guide.clear()
+    local g = { id = id, label = label, cf = cf, autoClear = autoClear }
+    local marker = create("Part", {
+        Name = "SPTSGuideMarker", Anchored = true, CanCollide = false, CanQuery = false, CanTouch = false,
+        Shape = Enum.PartType.Ball, Size = Vector3.new(3, 3, 3), Material = Enum.Material.Neon,
+        Color = THEME.accent, Transparency = 0.25, CFrame = cf,
+    })
+    local att1 = create("Attachment", { Parent = marker })
+    local bb = create("BillboardGui", {
+        Size = UDim2.fromOffset(220, 40), StudsOffset = Vector3.new(0, 4, 0), AlwaysOnTop = true, Parent = marker,
+    })
+    g.bbLabel = text(bb, {
+        Size = UDim2.fromScale(1, 1), Font = Enum.Font.GothamBold, TextSize = 15,
+        TextXAlignment = Enum.TextXAlignment.Center, TextStrokeTransparency = 0.3, Text = label,
+    })
+    local espList = resolveMany(espPath)
+    if #espList == 0 then espList = { marker } end
+    for _, espInst in ipairs(espList) do
+        create("Highlight", {
+            Adornee = espInst, FillColor = THEME.accent, FillTransparency = 0.65,
+            OutlineColor = THEME.accent, OutlineTransparency = 0,
+            DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Parent = marker,
+        })
+    end
+    g.beam = create("Beam", {
+        Attachment1 = att1, FaceCamera = true, Width0 = 0.35, Width1 = 0.35,
+        Color = ColorSequence.new(THEME.accent), LightEmission = 1,
+        Transparency = NumberSequence.new(0.2), Parent = marker,
+    })
+    marker.Parent = workspace.CurrentCamera
+    g.marker = marker
+    Guide.active = g
+end
+
+track(RunService.RenderStepped:Connect(function()
+    local g = Guide.active
+    if not g then return end
+    local root = getRoot()
+    if not root then return end
+    if not g.att0 or g.att0.Parent ~= root then
+        if g.att0 then g.att0:Destroy() end
+        g.att0 = create("Attachment", { Name = "SPTSGuideAtt", Parent = root })
+        g.beam.Attachment0 = g.att0
+    end
+    local target = g.cf.Position
+    local dist = (root.Position - target).Magnitude
+    g.bbLabel.Text = string.format("%s\n%d studs", g.label, math.floor(dist))
+    if g.autoClear and dist <= ARRIVE_DIST then
+        Guide.clear()
+        UI.notify("Arrived at " .. g.label)
+        return
+    end
+    local cam = workspace.CurrentCamera
+    local vp = cam.ViewportSize
+    local sp = cam:WorldToViewportPoint(target)
+    local center = vp / 2
+    local dir = Vector2.new(sp.X, sp.Y) - center
+    if sp.Z < 0 then dir = -dir end
+    if dir.Magnitude < 1 then dir = Vector2.new(0, -1) end
+    local ang = math.atan2(dir.Y, dir.X)
+    arrow.Visible = true
+    arrow.Position = UDim2.fromOffset(center.X + math.cos(ang) * 140, center.Y + math.sin(ang) * 140)
+    arrow.Rotation = math.deg(ang)
+    arrowLabel.Visible = true
+    arrowLabel.Position = UDim2.fromOffset(center.X + math.cos(ang) * 140, center.Y + math.sin(ang) * 140 + 24)
+    arrowLabel.Text = string.format("%s  %dm", g.label, math.floor(dist))
+end))
+
+------------------------------------------------------------------------
+-- Thumbnails
+------------------------------------------------------------------------
+-- Every preview slowly spins; drag one with the mouse to rotate it yourself.
+local Spinners = setmetatable({}, { __mode = "k" })
+
+local function updateSpinCam(sp)
+    local offset = (CFrame.Angles(0, sp.yaw, 0) * CFrame.Angles(-sp.pitch, 0, 0)):VectorToWorldSpace(Vector3.new(0, 0, sp.dist))
+    sp.cam.CFrame = CFrame.lookAt(sp.center + offset, sp.center)
+end
+
+local function setThumb(holder, source, forceVisible)
+    if not holder then return false end
+    local insts = resolveMany(source)
+    if #insts == 0 then return false end
+    local ok = pcall(function()
+        for _, c in ipairs(holder:GetChildren()) do
+            if c:IsA("ViewportFrame") then c:Destroy() end
+        end
+        -- every source is copied into one model, keeping its real in-game rotation
+        -- (re-pivoting to an empty CFrame is what turned the Crystal sideways)
+        local clone = Instance.new("Model")
+        for _, inst in ipairs(insts) do
+            local c
+            if inst.Archivable then
+                c = inst:Clone()
+            else
+                -- player characters are not archivable; flip it for a moment so we can copy them
+                inst.Archivable = true
+                c = inst:Clone()
+                inst.Archivable = false
+            end
+            if c then c.Parent = clone end
+        end
+        local hasPart = false
+        for _, d in ipairs(clone:GetDescendants()) do
+            if d:IsA("LuaSourceContainer") or d:IsA("Sound") then
+                d:Destroy()
+            else
+                if d:IsA("BasePart") then hasPart = true end
+                if forceVisible then
+                    -- invisible players: make the copy solid again (but keep the root part hidden)
+                    if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" and d.Transparency >= 0.3 then
+                        d.Transparency = 0
+                    elseif d:IsA("Decal") and d.Transparency >= 0.3 then
+                        d.Transparency = 0
+                    end
+                end
+            end
+        end
+        if not hasPart then
+            clone:Destroy()
+            error("nothing to show")
+        end
+        -- trigger / touch parts are often fully see-through: show them as a ghost so there's something to see
+        local allHidden = true
+        for _, d in ipairs(clone:GetDescendants()) do
+            if d:IsA("BasePart") and d.Transparency < 0.95 then allHidden = false break end
+        end
+        if allHidden then
+            for _, d in ipairs(clone:GetDescendants()) do
+                if d:IsA("BasePart") then d.Transparency = 0.4 end
+            end
+        end
+        local vp = create("ViewportFrame", {
+            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Active = true,
+            Ambient = Color3.fromRGB(200, 200, 200), LightColor = Color3.new(1, 1, 1), Parent = holder,
+        }, { corner(8) })
+        local bbCf, size = clone:GetBoundingBox()
+        clone:TranslateBy(-bbCf.Position)
+        local center = Vector3.zero
+        clone.Parent = vp
+        local cam = Instance.new("Camera")
+        cam.FieldOfView = 45
+        cam.Parent = vp
+        vp.CurrentCamera = cam
+        local maxD = math.max(size.X, size.Y, size.Z)
+        local sp = {
+            cam = cam, center = center, vp = vp,
+            dist = (maxD / 2) / math.tan(math.rad(22.5)) + maxD * 0.25,
+            yaw = math.rad(35), pitch = math.rad(18), dragging = false,
+        }
+        Spinners[holder] = sp
+        updateSpinCam(sp)
+        vp.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                sp.dragging = true
+                sp.last = input.Position
+            end
+        end)
+    end)
+    return ok
+end
+
+track(UIS.InputChanged:Connect(function(input)
+    if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    for _, sp in pairs(Spinners) do
+        if sp.dragging and sp.last then
+            local d = input.Position - sp.last
+            sp.last = input.Position
+            sp.yaw = sp.yaw - d.X * 0.012
+            sp.pitch = math.clamp(sp.pitch + d.Y * 0.012, math.rad(-80), math.rad(80))
+            updateSpinCam(sp)
+        end
+    end
+end))
+track(UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        for _, sp in pairs(Spinners) do sp.dragging = false end
+    end
+end))
+
+------------------------------------------------------------------------
+-- Dock / carousel
+------------------------------------------------------------------------
+local OPEN_POS = UDim2.new(0.5, 0, 1, 0)
+local CLOSED_POS = UDim2.new(0.5, 0, 1, DOCK_H + 20)
+
+local dock = create("Frame", {
+    Name = "Dock", AnchorPoint = Vector2.new(0.5, 1), Size = UDim2.new(0.72, 0, 0, DOCK_H),
+    Position = CLOSED_POS, BackgroundTransparency = 1, Visible = false, Parent = gui,
+}, {
+    -- centred panel, not full width
+    create("UISizeConstraint", { MinSize = Vector2.new(CARD_GAP * 2 + 60, DOCK_H), MaxSize = Vector2.new(CARD_GAP * 4 + 80, DOCK_H) }),
+})
+local modalBtn = create("TextButton", { Size = UDim2.fromOffset(0, 0), BackgroundTransparency = 1, Text = "", Parent = dock })
+
+-- background panel attached to the bottom edge (extends below the screen so only the top corners are round)
+local dockBg = create("Frame", {
+    Name = "Background", Size = UDim2.new(1, 0, 1, 20), Position = UDim2.fromOffset(0, 0),
+    -- white base so the gradient colours show as-is (a gradient multiplies the background colour)
+    BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0.04, ZIndex = 0, Parent = dock,
+}, { corner(18), stroke(THEME.accent, 0.6, 1) })
+local dockGradient = create("UIGradient", {
+    Rotation = 90, Color = ColorSequence.new(THEME.panelTop, THEME.panelBottom), Parent = dockBg,
+})
+dockBg.Active = true
+
+UI.repaints = {}
+
+-- 3D previews are the slow part of loading (each one copies a model), so they are built
+-- one per frame in the background after the UI is already up
+local thumbQueue = {}
+function UI.queueThumb(fn)
+    table.insert(thumbQueue, fn)
+end
+task.spawn(function()
+    while gui.Parent do
+        local fn = table.remove(thumbQueue, 1)
+        if fn then
+            pcall(fn)
+            task.wait()
+        else
+            task.wait(0.25)
+        end
+    end
+end)
+function UI.applyTheme(name)
+    local t = THEMES[name]
+    if not t then return end
+    for k, v in pairs(t) do THEME[k] = v end
+    local alive = {}
+    for _, e in ipairs(themed) do
+        if e[1]:IsDescendantOf(game) then
+            e[1][e[2]] = THEME[e[3]]
+            table.insert(alive, e)
+        end
+    end
+    themed = alive
+    dockGradient.Color = ColorSequence.new(THEME.panelTop, THEME.panelBottom)
+    for _, fn in ipairs(UI.repaints) do pcall(fn) end
+    UI.layout()
+end
+
+track(RunService.RenderStepped:Connect(function(dt)
+    if not dock.Visible then return end
+    for holder, sp in pairs(Spinners) do
+        local card = holder.Parent
+        -- only spin previews on cards that are actually showing
+        if not sp.dragging and sp.vp.Parent and card and card:IsA("GuiObject") and card.Visible then
+            sp.yaw = sp.yaw + dt * (UI.spinSpeed or 0.5)
+            updateSpinCam(sp)
+        end
+    end
+end))
+
+local topBar = create("Frame", {
+    AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 8), Size = UDim2.fromOffset(0, 30),
+    AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08, Parent = dock,
+}, {
+    corner(17), stroke(THEME.text, 0.9),
+    create("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
+    create("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4),
+        VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder,
+    }),
+})
+
+local strip = create("Frame", {
+    Position = UDim2.fromOffset(8, 42), Size = UDim2.new(1, -16, 0, CARD_H + 4), BackgroundTransparency = 1,
+    ClipsDescendants = true, Parent = dock,
+})
+
+-- (info bar built inside its own function to keep the main script under Luau's 200-local limit)
+local statLabels, tpChip, farmNextLbl, formatFull
+do (function()
+-- permanent info bar under the cards: avatar, name, total power + each stat
+local infoBar = create("Frame", {
+    AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 1, -8), Size = UDim2.new(1, -16, 0, 34),
+    BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.25, Parent = dock,
+}, {
+    corner(10),
+    create("UIPadding", { PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 10) }),
+})
+local infoLeft = create("Frame", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Parent = infoBar,
+}, {
+    create("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8),
+        VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder,
+    }),
+})
+local avatar = create("ImageLabel", {
+    Size = UDim2.fromOffset(26, 26), BackgroundColor3 = THEME.item, LayoutOrder = 1, Parent = infoLeft,
+}, { corner(13), stroke(THEME.accent, 0.3, 1) })
+task.spawn(function()
+    local ok, img = pcall(function()
+        return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
+    end)
+    if ok then avatar.Image = img end
+end)
+text(infoLeft, {
+    Size = UDim2.fromOffset(0, 26), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2,
+    Font = Enum.Font.GothamBold, TextSize = 13, TextTruncate = Enum.TextTruncate.None,
+    RichText = true,
+    Text = string.format('%s <font color="#969BA8">@%s</font>', player.DisplayName, player.Name),
+})
+-- stat colours match the game's own "+X Fist Strength" popups
+local STAT_COLORS = {
+    TP = Color3.fromRGB(255, 255, 255),
+    FS = Color3.fromRGB(255, 35, 35),
+    BT = Color3.fromRGB(255, 92, 60),
+    PP = Color3.fromRGB(70, 150, 255),
+    MS = Color3.fromRGB(70, 220, 110),
+    JF = Color3.fromRGB(255, 215, 40),
+}
+local function statChip(order, key)
+    local chip = text(infoLeft, {
+        Size = UDim2.fromOffset(0, 22), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = order,
+        BackgroundTransparency = 0.2, BackgroundColor3 = THEME.item, TextSize = 12, RichText = true,
+        TextTruncate = Enum.TextTruncate.None, TextXAlignment = Enum.TextXAlignment.Center, Text = "",
+        TextColor3 = STAT_COLORS[key], Font = Enum.Font.GothamBold,
+    }, nil)
+    corner(11).Parent = chip
+    create("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), Parent = chip })
+    stroke(STAT_COLORS[key], 0.4, 1).Parent = chip
+    local h = {}
+    function h:Set(t) chip.Text = t end
+    return h
+end
+tpChip = statChip(3, "TP")
+statLabels = {
+    FS = statChip(4, "FS"),
+    BT = statChip(5, "BT"),
+    PP = statChip(6, "PP"),
+    MS = statChip(7, "MS"),
+    JF = statChip(8, "JF"),
+}
+-- like the game's own list: 3 decimals + suffix, e.g. 12.013Sp, 8.684K
+formatFull = function(n)
+    if not n then return "?" end
+    for _, p in ipairs(SUFFIX_ORDER) do
+        if n >= p[2] then return string.format("%.3f", n / p[2]) .. p[1] end
+    end
+    return tostring(math.floor(n))
+end
+do (function()
+    local lbl = text(infoBar, {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(180, 26),
+        TextXAlignment = Enum.TextXAlignment.Right, TextSize = 11, TextColor3 = THEME.sub, Text = "",
+    })
+    farmNextLbl = { Set = function(_, t) lbl.Text = t end }
+end)() end
+
+end)() end
+
+local function cardIndex(card)
+    for i, c in ipairs(UI.cards) do
+        if c == card then return i end
+    end
+    return nil
+end
+
+function UI.layout()
+    local current = UI.cards[UI.index]
+    -- show every card that fits on screen (+1 each side so they slide in from the edge)
+    local screenW = strip.AbsoluteSize.X
+    if screenW < 10 then screenW = workspace.CurrentCamera.ViewportSize.X * 0.72 end
+    local range = math.ceil((screenW / 2) / CARD_GAP) + 1
+    for i, c in ipairs(UI.cards) do
+        local off = i - UI.index
+        local a = math.abs(off)
+        local goalPos = UDim2.new(0.5, off * CARD_GAP, 0.5, 0)
+        if a <= range then
+            c.outOfRange = false
+            if not c.frame.Visible then
+                local side = off >= 0 and 1 or -1
+                c.frame.Position = UDim2.new(0.5, (off + side) * CARD_GAP, 0.5, 0)
+                c.scale.Scale = 0.9
+                c.frame.Visible = true
+            end
+            c.frame.ZIndex = 10 - math.min(a, 9)
+            -- overlay stays invisible; it only catches clicks on non-focused cards
+            c.overlay.BackgroundTransparency = 1
+            c.overlay.Visible = a ~= 0
+            tw(c.frame, 0.35, { Position = goalPos, BackgroundColor3 = a == 0 and THEME.cardFocus or THEME.card })
+            tw(c.scale, 0.35, { Scale = a == 0 and 1 or 0.94 })
+            tw(c.stroke, 0.35, {
+                Color = a == 0 and THEME.accent or THEME.text,
+                Transparency = a == 0 and 0.2 or 0.88,
+                Thickness = a == 0 and 2 or 1,
+            })
+        elseif c.frame.Visible then
+            c.outOfRange = true
+            tw(c.frame, 0.3, { Position = goalPos })
+            task.delay(0.3, function()
+                if c.outOfRange then c.frame.Visible = false end
+            end)
+        end
+    end
+    for _, s in ipairs(UI.sections) do
+        local on = current and current.section == s
+        tw(s.pill, 0.2, {
+            BackgroundTransparency = on and 0 or 1,
+            TextColor3 = on and THEME.bg or THEME.sub,
+        })
+    end
+end
+
+function UI.go(delta)
+    if #UI.cards == 0 then return end
+    local n = math.clamp(UI.index + delta, 1, #UI.cards)
+    if n ~= UI.index then
+        UI.index = n
+        UI.layout()
+    end
+end
+
+function UI.focusCard(card)
+    local i = cardIndex(card)
+    if i then
+        UI.index = i
+        UI.layout()
+    end
+end
+
+function UI.rebuild()
+    local focused = UI.cards[UI.index]
+    local focusedSection = focused and focused.section
+    UI.cards = {}
+    for _, s in ipairs(UI.sections) do
+        for _, c in ipairs(s.cards) do table.insert(UI.cards, c) end
+    end
+    local idx = focused and cardIndex(focused)
+    if not idx and focusedSection and focusedSection.cards[1] then
+        idx = cardIndex(focusedSection.cards[1])
+    end
+    UI.index = math.clamp(idx or 1, 1, math.max(#UI.cards, 1))
+    UI.layout()
+end
+
+local function Section(name)
+    local s = { name = name, cards = {} }
+    s.pill = create("TextButton", {
+        Size = UDim2.fromOffset(0, 26), AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = THEME.accent, BackgroundTransparency = 1, AutoButtonColor = false,
+        Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = THEME.sub, Text = name,
+        LayoutOrder = #UI.sections + 1, Parent = topBar,
+    }, { corner(13), create("UIPadding", { PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12) }) })
+    s.pill.MouseButton1Click:Connect(function()
+        if s.cards[1] then UI.focusCard(s.cards[1]) end
+    end)
+    table.insert(UI.sections, s)
+    return s
+end
+
+local function Card(section, title, dynamic, header)
+    local c = { section = section, title = title, dynamic = dynamic, count = 0 }
+    c.frame = create("Frame", {
+        Size = UDim2.fromOffset(CARD_W, CARD_H), AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(0.5, 0, 0.5, 0), BackgroundColor3 = THEME.card,
+        BackgroundTransparency = 0, Visible = false, Parent = strip,
+    }, { corner(12) })
+    c.stroke = stroke(THEME.text, 0.88)
+    c.stroke.Parent = c.frame
+    c.scale = create("UIScale", { Scale = 0.9, Parent = c.frame })
+    c.headerLabel = text(c.frame, {
+        Position = UDim2.fromOffset(12, 7), Size = UDim2.new(1, -24, 0, 12),
+        Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = THEME.accent, Text = string.upper(header or section.name),
+    })
+    c.titleLabel = text(c.frame, {
+        Position = UDim2.fromOffset(12, 20), Size = UDim2.new(1, -24, 0, 18),
+        Font = Enum.Font.GothamBold, TextSize = 14, Text = title,
+    })
+    c.items = create("Frame", {
+        Position = UDim2.fromOffset(8, 44), Size = UDim2.new(1, -16, 1, -52), BackgroundTransparency = 1, Parent = c.frame,
+    }, { create("UIListLayout", { Padding = UDim.new(0, ITEM_PAD), SortOrder = Enum.SortOrder.LayoutOrder }) })
+    c.overlay = create("TextButton", {
+        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 1,
+        Text = "", AutoButtonColor = false, ZIndex = 10, Visible = false, Parent = c.frame,
+    }, { corner(12) })
+    c.overlay.MouseButton1Click:Connect(function() UI.focusCard(c) end)
+    table.insert(section.cards, c)
+    return c
+end
+
+function UI.clearDynamic(section)
+    for i = #section.cards, 1, -1 do
+        local c = section.cards[i]
+        if c.dynamic then
+            c.outOfRange = true
+            c.frame:Destroy()
+            table.remove(section.cards, i)
+        end
+    end
+end
+
+------------------------------------------------------------------------
+-- Items (max 4 per card)
+------------------------------------------------------------------------
+local function itemBase(card, height)
+    card.count = card.count + 1
+    local f = create("TextButton", {
+        Size = UDim2.new(1, 0, 0, height or ITEM_H), BackgroundColor3 = THEME.item, BackgroundTransparency = 0.05,
+        AutoButtonColor = false, Text = "", LayoutOrder = card.count, Parent = card.items,
+    }, { corner(8) })
+    f.MouseEnter:Connect(function() tw(f, 0.15, { BackgroundColor3 = THEME.itemHover }) end)
+    f.MouseLeave:Connect(function() tw(f, 0.15, { BackgroundColor3 = THEME.item }) end)
+    return f
+end
+
+local function Toggle(card, o)
+    local f = itemBase(card)
+    text(f, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -70, 1, 0), Text = o.title })
+    local trackF = create("Frame", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(38, 20),
+        BackgroundColor3 = THEME.off, Parent = f,
+    }, { corner(10) })
+    local knob = create("Frame", {
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(14, 14),
+        BackgroundColor3 = Color3.new(1, 1, 1), Parent = trackF,
+    }, { corner(7) })
+    local h = { value = false }
+    function h:Set(v)
+        self.value = v and true or false
+        tw(trackF, 0.2, { BackgroundColor3 = self.value and THEME.accent or THEME.off })
+        tw(knob, 0.2, { Position = self.value and UDim2.new(1, -17, 0.5, 0) or UDim2.new(0, 3, 0.5, 0) })
+        if o.callback then task.spawn(o.callback, self.value) end
+    end
+    function h:Get() return self.value end
+    f.MouseButton1Click:Connect(function() h:Set(not h.value) end)
+    table.insert(UI.repaints, function()
+        -- tween (not a direct set) so it replaces any colour tween still running from h:Set
+        tw(trackF, 0.2, { BackgroundColor3 = h.value and THEME.accent or THEME.off })
+    end)
+    h:Set(o.default or false)
+    if o.flag then Flags[o.flag] = h end
+    return h
+end
+
+local function Slider(card, o)
+    local f = itemBase(card)
+    text(f, { Position = UDim2.fromOffset(12, 2), Size = UDim2.new(1, -80, 0, 16), Text = o.title, TextSize = 12 })
+    local valLbl = text(f, {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 2), Size = UDim2.fromOffset(60, 16),
+        TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = THEME.accent, Font = Enum.Font.GothamBold, TextSize = 12,
+    })
+    local bar = create("Frame", {
+        Position = UDim2.fromOffset(12, 22), Size = UDim2.new(1, -24, 0, 5), BackgroundColor3 = THEME.off, Parent = f,
+    }, { corner(3) })
+    local fill = create("Frame", { Size = UDim2.fromScale(0, 1), BackgroundColor3 = THEME.accent, Parent = bar }, { corner(3) })
+    local knob = create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(12, 12),
+        BackgroundColor3 = Color3.new(1, 1, 1), Parent = bar,
+    }, { corner(6) })
+    local step = o.step or 1
+    local h = { value = o.default }
+    function h:Set(v)
+        v = tonumber(v) or o.default
+        v = math.clamp(math.floor((v - o.min) / step + 0.5) * step + o.min, o.min, o.max)
+        if v == self.value and self.inited then return end
+        self.inited = true
+        self.value = v
+        local a = (v - o.min) / (o.max - o.min)
+        fill.Size = UDim2.fromScale(a, 1)
+        knob.Position = UDim2.fromScale(a, 0.5)
+        valLbl.Text = o.format and o.format(v) or tostring(v)
+        if o.callback then task.spawn(o.callback, v) end
+    end
+    function h:Get() return self.value end
+    local dragging = false
+    local function update(x)
+        local a = math.clamp((x - bar.AbsolutePosition.X) / bar.AbsoluteSize.X, 0, 1)
+        h:Set(o.min + a * (o.max - o.min))
+    end
+    f.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            update(input.Position.X)
+        end
+    end)
+    track(UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            update(input.Position.X)
+        end
+    end))
+    track(UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end))
+    h:Set(o.default)
+    if o.flag then Flags[o.flag] = h end
+    return h
+end
+
+local function Cycle(card, o)
+    local f = itemBase(card)
+    text(f, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -140, 1, 0), Text = o.title })
+    local function arrowBtn(txt, x)
+        return create("TextButton", {
+            AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), Size = UDim2.fromOffset(22, 22),
+            BackgroundColor3 = THEME.off, AutoButtonColor = true, Text = txt, Font = Enum.Font.GothamBold,
+            TextSize = 13, TextColor3 = THEME.text, Parent = f,
+        }, { corner(6) })
+    end
+    local right = arrowBtn(">", -8)
+    local valLbl = text(f, {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -34, 0.5, 0), Size = UDim2.fromOffset(78, 20),
+        TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = THEME.accent, Font = Enum.Font.GothamBold, TextSize = 12,
+    })
+    local left = arrowBtn("<", -116)
+    local h = { index = 1 }
+    function h:Set(v)
+        local idx = table.find(o.values, v) or table.find(o.values, tostring(v)) or 1
+        self.index = idx
+        valLbl.Text = tostring(o.values[idx])
+        if o.callback then task.spawn(o.callback, o.values[idx]) end
+    end
+    function h:Get() return o.values[self.index] end
+    local function step(d)
+        local n = ((h.index - 1 + d) % #o.values) + 1
+        h:Set(o.values[n])
+    end
+    f.MouseButton1Click:Connect(function() step(1) end)
+    right.MouseButton1Click:Connect(function() step(1) end)
+    left.MouseButton1Click:Connect(function() step(-1) end)
+    h:Set(o.default or o.values[1])
+    if o.flag then Flags[o.flag] = h end
+    return h
+end
+
+-- Text box for typed values (e.g. "500K", "2.5M", "1200"); empty = off
+local function Input(card, o)
+    local f = itemBase(card)
+    text(f, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -120, 1, 0), Text = o.title })
+    local box = create("TextBox", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(96, 24),
+        BackgroundColor3 = THEME.bg, Text = "", PlaceholderText = o.placeholder or "off",
+        PlaceholderColor3 = THEME.sub, TextColor3 = THEME.accent, Font = Enum.Font.GothamBold, TextSize = 12,
+        ClearTextOnFocus = false, Parent = f,
+    }, { corner(6), stroke(THEME.accent, 0.6, 1) })
+    local h = { value = "" }
+    function h:Set(v)
+        v = tostring(v or "")
+        if v == "Off" or v == "0" then v = "" end
+        self.value = v
+        box.Text = v
+        if o.callback then task.spawn(o.callback, v) end
+    end
+    function h:Get() return self.value end
+    box.FocusLost:Connect(function()
+        local t = string.gsub(box.Text, "%s", "")
+        if t ~= "" and not parseStat(t) then
+            UI.notify("Type a number like 500K, 2.5M or 1200")
+            t = h.value
+        end
+        h:Set(t)
+    end)
+    h:Set(o.default or "")
+    if o.flag then Flags[o.flag] = h end
+    return h
+end
+
+local function Button(card, o)
+    local f = itemBase(card)
+    local h = {}
+    local x = 12
+    if o.thumb ~= nil then
+        h.thumbHolder = create("Frame", {
+            Position = UDim2.fromOffset(3, 2), Size = UDim2.fromOffset(ITEM_H - 4, ITEM_H - 4), BackgroundColor3 = THEME.bg, Parent = f,
+        }, { corner(6) })
+        x = ITEM_H + 6
+        if o.thumb then task.spawn(setThumb, h.thumbHolder, o.thumb) end
+    end
+    local titleLbl = text(f, {
+        Position = UDim2.fromOffset(x, o.sub and 2 or 0), Size = UDim2.new(1, -x - 26, o.sub and 0 or 1, o.sub and 16 or 0),
+        Text = o.title, TextSize = o.sub and 12 or 13,
+    })
+    local subLbl = text(f, {
+        Position = UDim2.fromOffset(x, 17), Size = UDim2.new(1, -x - 26, 0, 12), TextSize = 10,
+        TextColor3 = THEME.sub, Text = o.sub or "", Visible = o.sub ~= nil,
+    })
+    text(f, {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(12, 20),
+        Text = ">", TextColor3 = THEME.sub, Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right,
+    })
+    local st = stroke(THEME.accent, 1, 2)
+    st.Parent = f
+    function h:SetText(t) titleLbl.Text = t end
+    function h:SetSub(t, color)
+        subLbl.Text = t
+        subLbl.TextColor3 = color or THEME.sub
+    end
+    function h:SetActive(on) tw(st, 0.2, { Transparency = on and 0.1 or 1 }) end
+    function h:SetThumb(src) return setThumb(self.thumbHolder, src) end
+    -- flat icon (an image id) in the thumbnail slot
+    function h:SetImage(img)
+        if not self.thumbHolder then return end
+        local il = self.thumbHolder:FindFirstChild("Icon")
+        if not il then
+            il = create("ImageLabel", { Name = "Icon", Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+                ScaleType = Enum.ScaleType.Fit, Parent = self.thumbHolder })
+        end
+        il.Image = img or ""
+    end
+    f.MouseButton1Click:Connect(function()
+        if o.callback then task.spawn(o.callback) end
+    end)
+    return h
+end
+
+local function Label(card, o)
+    local f = itemBase(card, o.height)
+    f.Active = false
+    local lbl = text(f, {
+        Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -24, 1, 0), Text = o.text or "",
+        RichText = true, TextWrapped = o.wrap or false, TextColor3 = o.color or THEME.text,
+        TextTruncate = o.wrap and Enum.TextTruncate.None or Enum.TextTruncate.AtEnd,
+        TextSize = o.size or 13,
+    })
+    local h = {}
+    function h:Set(t) lbl.Text = t end
+    return h
+end
+
+local function ServerRow(card, srv, isCurrent, onJoin)
+    local f = itemBase(card)
+    text(f, {
+        Position = UDim2.fromOffset(12, 2), Size = UDim2.new(1, -140, 0, 16), TextSize = 12,
+        Text = string.format("%d/%d players  |  %d ms", srv.playing or 0, srv.maxPlayers or 0, srv.ping or 0),
+    })
+    text(f, {
+        Position = UDim2.fromOffset(12, 17), Size = UDim2.new(1, -140, 0, 12), TextSize = 9,
+        TextColor3 = THEME.sub, Text = tostring(srv.id),
+    })
+    local join = create("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(52, 24),
+        BackgroundColor3 = isCurrent and THEME.off or THEME.text, AutoButtonColor = not isCurrent,
+        Text = isCurrent and "Here" or "Join", Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = isCurrent and THEME.sub or THEME.bg, Parent = f,
+    }, { corner(6) })
+    if not isCurrent then
+        join.MouseButton1Click:Connect(function()
+            join.Text = "..."
+            onJoin(srv)
+        end)
+    end
+    if type(setclipboard) == "function" then
+        local copy = create("TextButton", {
+            AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -66, 0.5, 0), Size = UDim2.fromOffset(44, 24),
+            BackgroundColor3 = THEME.off, Text = "Copy", Font = Enum.Font.GothamMedium, TextSize = 11,
+            TextColor3 = THEME.text, Parent = f,
+        }, { corner(6) })
+        copy.MouseButton1Click:Connect(function()
+            setclipboard(tostring(srv.id))
+            copy.Text = "Done"
+            task.delay(1.2, function() if copy.Parent then copy.Text = "Copy" end end)
+        end)
+    end
+end
+
+------------------------------------------------------------------------
+-- Showcase card: one big spinning preview that fills the card + action button
+------------------------------------------------------------------------
+local function Showcase(section, o)
+    local c = Card(section, o.title, o.dynamic, o.header)
+    local holder = create("Frame", {
+        Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -48),
+        BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.15, ZIndex = 1, Parent = c.frame,
+    }, { corner(9) })
+    -- title + header float on top of the preview
+    for _, lbl in ipairs({ c.headerLabel, c.titleLabel }) do
+        lbl.ZIndex = 3
+        lbl.TextStrokeTransparency = 0.35
+    end
+    c.headerLabel.Position = UDim2.fromOffset(14, 12)
+    c.titleLabel.Position = UDim2.fromOffset(14, 25)
+    c.titleLabel.TextSize = 16
+    local image = create("ImageLabel", {
+        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScaleType = Enum.ScaleType.Fit,
+        Visible = false, ZIndex = 1, Parent = holder,
+    })
+    local placeholder = text(holder, {
+        Size = UDim2.fromScale(1, 1), Position = UDim2.fromOffset(0, 8), TextXAlignment = Enum.TextXAlignment.Center,
+        Font = Enum.Font.GothamBold, TextSize = 34, TextColor3 = THEME.accent, TextTransparency = 0.35,
+        Text = o.placeholder or "?", ZIndex = 2,
+    })
+    text(holder, {
+        AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -4), Size = UDim2.fromOffset(120, 12),
+        TextXAlignment = Enum.TextXAlignment.Right, TextSize = 9, TextColor3 = THEME.sub, ZIndex = 3,
+        Text = "drag to rotate",
+    })
+    local subLbl = text(c.frame, {
+        Position = UDim2.new(0, 12, 1, -36), Size = UDim2.new(1, -110, 0, 28), TextSize = 12,
+        TextColor3 = THEME.sub, Text = o.sub or "", TextWrapped = true,
+    })
+    local btn = create("TextButton", {
+        AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -8), Size = UDim2.fromOffset(88, 28),
+        BackgroundColor3 = THEME.accent, AutoButtonColor = true, Text = o.button or "Go",
+        Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = THEME.bg, Parent = c.frame,
+    }, { corner(8) })
+    btn.MouseButton1Click:Connect(function()
+        if o.callback then task.spawn(o.callback) end
+    end)
+    local h = { card = c, loaded = false }
+    function h:SetThumb(src, forceVisible)
+        local ok = setThumb(holder, src, forceVisible)
+        if ok then
+            placeholder.Visible = false
+            image.Visible = false
+        end
+        self.loaded = ok
+        return ok
+    end
+    -- flat picture shown until a 3D preview loads
+    function h:SetImage(img)
+        image.Image = img
+        if not self.loaded then
+            image.Visible = true
+            placeholder.Visible = false
+        end
+    end
+    function h:SetSub(t, color)
+        subLbl.Text = t
+        subLbl.TextColor3 = color or THEME.sub
+    end
+    function h:SetActive(on)
+        self.active = on
+        btn.Text = on and (o.activeButton or "Stop") or (o.button or "Go")
+        btn.BackgroundColor3 = on and THEME.bad or THEME.accent
+    end
+    table.insert(UI.repaints, function()
+        if btn.Parent then btn.BackgroundColor3 = h.active and THEME.bad or THEME.accent end
+    end)
+    if o.thumb then UI.queueThumb(function() h:SetThumb(o.thumb) end) end
+    return h
+end
+
+do (function() -- (scoped: keeps these helpers out of the top-level local limit)
+------------------------------------------------------------------------
+-- Open / close + input
+------------------------------------------------------------------------
+local function mouseOverDock()
+    local m = UIS:GetMouseLocation()
+    local p, sz = dock.AbsolutePosition, dock.AbsoluteSize
+    return m.X >= p.X and m.X <= p.X + sz.X and m.Y >= p.Y and m.Y <= p.Y + sz.Y
+end
+
+-- ContextActionService never sees the wheel while the mouse is over GUI, so the
+-- sliding is driven from UserInputService (which always fires). The CAS bind
+-- only stops the camera zooming when the wheel is used near the panel.
+local function onWheel()
+    if UI.open and mouseOverDock() then return Enum.ContextActionResult.Sink end
+    return Enum.ContextActionResult.Pass
+end
+local lastWheel = 0
+track(UIS.InputChanged:Connect(function(input)
+    if input.UserInputType ~= Enum.UserInputType.MouseWheel or not UI.open or not mouseOverDock() then return end
+    if os.clock() - lastWheel < 0.12 then return end -- trackpads send lots of tiny scrolls
+    lastWheel = os.clock()
+    if input.Position.Z > 0 then UI.go(-1) elseif input.Position.Z < 0 then UI.go(1) end
+end))
+
+-- While the dock is open, keys must not reach the game:
+--  1) a hidden TextBox holds focus, so the game sees every key as "typing" (gameProcessed)
+--  2) a high-priority ContextAction sinks every key (stops movement / game keybinds)
+local sinkBox = create("TextBox", {
+    Name = "InputSink", Size = UDim2.fromOffset(1, 1), Position = UDim2.fromOffset(0, 0),
+    BackgroundTransparency = 1, TextTransparency = 1, Text = "", ClearTextOnFocus = true, Parent = dock,
+})
+sinkBox:GetPropertyChangedSignal("Text"):Connect(function()
+    if sinkBox.Text ~= "" then sinkBox.Text = "" end
+end)
+local KEY_LIST = {}
+for _, k in ipairs(Enum.KeyCode:GetEnumItems()) do
+    if k ~= Enum.KeyCode.RightShift and k ~= Enum.KeyCode.Unknown then table.insert(KEY_LIST, k) end
+end
+local blockSuspended = false
+local function sinkAll() return Enum.ContextActionResult.Sink end
+local function setBlock(on)
+    if on and UIS.KeyboardEnabled then
+        pcall(function()
+            CAS:BindActionAtPriority("SPTSBlockKeys", sinkAll, false, Enum.ContextActionPriority.High.Value + 40, table.unpack(KEY_LIST))
+        end)
+        pcall(function() sinkBox:CaptureFocus() end)
+    else
+        pcall(function() CAS:UnbindAction("SPTSBlockKeys") end)
+        if UIS:GetFocusedTextBox() == sinkBox then sinkBox:ReleaseFocus() end
+    end
+end
+sinkBox.FocusLost:Connect(function()
+    -- clicking a button steals focus; take it back (but never from the chat bar or another real textbox)
+    task.defer(function()
+        if UI.open and not blockSuspended and not UIS:GetFocusedTextBox() then
+            pcall(function() sinkBox:CaptureFocus() end)
+        end
+    end)
+end)
+-- lets our own auto key presses (C/R/F) through for a moment
+function UI.suspendBlock(fn)
+    if not UI.open then return fn() end
+    blockSuspended = true
+    setBlock(false)
+    fn()
+    if UI.open then setBlock(true) end
+    blockSuspended = false
+end
+
+function UI.setOpen(v)
+    UI.open = v
+    setBlock(v)
+    if UI.hideBackpack then UI.hideBackpack(v) end
+    if v then
+        dock.Visible = true
+        modalBtn.Modal = true
+        tw(dock, 0.4, { Position = OPEN_POS })
+        CAS:BindActionAtPriority("SPTSWheel", onWheel, false, Enum.ContextActionPriority.High.Value + 50, Enum.UserInputType.MouseWheel)
+        UI.layout()
+    else
+        modalBtn.Modal = false
+        pcall(function() CAS:UnbindAction("SPTSWheel") end)
+        tw(dock, 0.3, { Position = CLOSED_POS })
+        task.delay(0.3, function() if not UI.open then dock.Visible = false end end)
+    end
+end
+
+track(UIS.InputBegan:Connect(function(input)
+    local focused = UIS:GetFocusedTextBox()
+    if focused and focused ~= sinkBox then return end
+    if input.KeyCode == Enum.KeyCode.RightShift then
+        UI.setOpen(not UI.open)
+    elseif UI.open and (input.KeyCode == Enum.KeyCode.Left or input.KeyCode == Enum.KeyCode.A) then
+        UI.go(-1)
+    elseif UI.open and (input.KeyCode == Enum.KeyCode.Right or input.KeyCode == Enum.KeyCode.D) then
+        UI.go(1)
+    end
+end))
+
+end)() end
+
+------------------------------------------------------------------------
+-- Tools helper
+------------------------------------------------------------------------
+local function equipTool(name)
+    local char = player.Character
+    if not char then return nil, false end
+    local t = char:FindFirstChild(name)
+    if t then return t, false end
+    local bp = player:FindFirstChild("Backpack")
+    t = bp and bp:FindFirstChild(name)
+    if t then
+        t.Parent = char
+        return t, true
+    end
+    return nil, false
+end
+
+------------------------------------------------------------------------
+-- Died TP
+------------------------------------------------------------------------
+local lastDeathCFrame = nil
+local Farm = { area = nil, arrived = false, meditating = false, status = "Off" }
+
+local function bindCharacter(character)
+    Farm.meditating = false
+    Farm.weightSent = nil
+    Live.invisible = false
+    local humanoid = character:WaitForChild("Humanoid")
+    local rootPart = character:WaitForChild("HumanoidRootPart")
+    humanoid.Died:Connect(function()
+        if rootPart and S.diedtp then lastDeathCFrame = rootPart.CFrame end
+    end)
+    if not (lastDeathCFrame and S.diedtp) then return end
+
+    humanoid.PlatformStand = true
+    rootPart.Anchored = true
+    task.wait(Random.new():NextNumber(0.1, 0.3))
+    humanoid.Jump = true
+    local dur = sliderDuration(S.tpSpeed)
+    tweenTo(rootPart, lastDeathCFrame, dur)
+    task.wait(0.01)
+    tweenTo(rootPart, lastDeathCFrame, dur)
+    rootPart.CFrame = lastDeathCFrame
+
+    if S.autoInvis then fire("Skill_Invisible") end
+    if S.pp then equipTool("Meditate") end
+    if S.bt then equipTool("Push Up") end
+    if S.fs then equipTool("Fist Training") end
+    if S.jp or S.ws then
+        local w = bestWeight()
+        if w then fire("EquipWeight_Request", w) end
+    end
+    if S.chains then
+        equipTool("BTWeight")
+        if waitForChildTimeout(character, "BTWeight", 5) then
+            task.wait(0.3)
+            local c = bestChain()
+            if c then fire("BTWeight_Request", c) end
+        end
+    end
+    if S.dumbbell then
+        equipTool("Fist Training2")
+        if waitForChildTimeout(character, "Fist Training2", 5) then
+            task.wait(0.3)
+            local d = bestDumbbell()
+            if d then fire("FistWeight_Request", d) end
+        end
+    end
+    rootPart.Anchored = false
+    humanoid.PlatformStand = false
+end
+
+------------------------------------------------------------------------
+-- NPC helpers
+------------------------------------------------------------------------
+local MonstersFolder = workspace:WaitForChild("Monsters")
+local MonsterSpawnsFolder = workspace:WaitForChild("MonsterSpawns")
+local FIREBALL_RANGE = 300
+local NPC_SPOTS = {
+    [1] = V3(601, 241, 652),
+    [2] = V3(-390, 241, -65),
+    [3] = V3(-283, 241, -612),
+    [4] = V3(-2178, 241, 648),
+    [5] = V3(-2305, 246, 1412),
+    [6] = V3(856, 2677, -2865),
+    [7] = V3(1078, 241, -2170),
+    [8] = V3(925, 248, -2398),   -- hits area 7 + 8 together
+    [9] = V3(-2239, 244, -1882),
+    [10] = V3(-2009, 245, -1878), -- Overlord, under the volcano (game's own spawn centre)
+}
+
+local function ParseAreaCode(spawnInstance)
+    local attrNum = spawnInstance:GetAttribute("Area") or spawnInstance:GetAttribute("AreaNumber")
+    local n = tonumber(attrNum) or tonumber(string.match(tostring(spawnInstance.Name), "%d+"))
+    if n and n >= 1 and n <= 11 then return n end
+    return nil
+end
+
+local spawnCenters = nil
+-- every spawn point of every area (MonsterSpawns.<area>.*), not just the centre part:
+-- the nearest spawn point is a much better guess of an NPC's area than the nearest centre
+local lastSpawnScan = 0
+local function getSpawnCenters()
+    if spawnCenters and #spawnCenters > 0 and os.clock() - lastSpawnScan < 30 then return spawnCenters end
+    lastSpawnScan = os.clock()
+    spawnCenters = {}
+    for _, s in ipairs(MonsterSpawnsFolder:GetChildren()) do
+        local a = ParseAreaCode(s)
+        if a then
+            for _, d in ipairs(s:GetDescendants()) do
+                if d:IsA("BasePart") then table.insert(spawnCenters, { a, d.Position }) end
+            end
+        end
+    end
+    return spawnCenters
+end
+
+-- the game's own name + recommended TP for each NPC area (from its spawn sign)
+local function npcAreaInfo(area)
+    local f = MonsterSpawnsFolder:FindFirstChild(tostring(area))
+    local c = f and f:FindFirstChild("CenterPart")
+    local bb = c and c:FindFirstChild("DropRate_BBGUI")
+    local nameL = bb and bb:FindFirstChild("Name_Txt")
+    local reqL = bb and bb:FindFirstChild("Req_Txt")
+    local rec = reqL and (tonumber(reqL:GetAttribute("NumRaw")) or parseStat(string.match(reqL.Text, ":(.*)") or ""))
+    return nameL and nameL.Text or nil, rec
+end
+
+local areaCache = setmetatable({}, { __mode = "k" })
+-- NPCs are created first and only moved to their spawn a moment later, so an NPC is only
+-- given an area once it has existed for a few seconds (and then the answer is cached).
+local npcSeen = setmetatable({}, { __mode = "k" })
+local NPC_SETTLE = 1.5
+local function GetMonsterAreaNumber(model)
+    if areaCache[model] then return areaCache[model] end
+    npcSeen[model] = npcSeen[model] or os.clock()
+    local settled = os.clock() - npcSeen[model] >= NPC_SETTLE
+    local pos = model:GetPivot().Position
+    local best, bestDist = nil, math.huge
+    -- 1) the game's own spawn zones, when they've loaded on the client
+    for _, sc in ipairs(getSpawnCenters()) do
+        local d = (sc[2] - pos).Magnitude
+        if d < bestDist then best, bestDist = sc[1], d end
+    end
+    -- 2) otherwise the nearest farm spot (each sits right next to its area's NPCs)
+    if not best then
+        for area, spot in pairs(NPC_SPOTS) do
+            local d = (spot - pos).Magnitude
+            if d < bestDist then best, bestDist = area, d end
+        end
+        if bestDist > 400 then best = nil end
+    end
+    if settled and best then areaCache[model] = best end
+    return best
+end
+
+local function npcAlive(m)
+    local hum = m:FindFirstChildOfClass("Humanoid")
+    local r = m:FindFirstChild("HumanoidRootPart")
+    return hum and r and hum.Parent and m.Parent and hum.Health > 0, r
+end
+
+local function nearestNpc(fromPos, maxDist, areaFilter)
+    local best, bestDist = nil, maxDist or math.huge
+    for _, m in ipairs(MonstersFolder:GetChildren()) do
+        if m:IsA("Model") then
+            local alive, r = npcAlive(m)
+            if alive and (not areaFilter or GetMonsterAreaNumber(m) == areaFilter) then
+                local d = (r.Position - fromPos).Magnitude
+                if d <= bestDist then best, bestDist = m, d end
+            end
+        end
+    end
+    return best
+end
+
+local KEYCODES = { C = 0x43, R = 0x52, F = 0x46 }
+local function pressKeys()
+    if type(keypress) ~= "function" then return end
+    local pressed = {}
+    if S.keyC then table.insert(pressed, KEYCODES.C) end
+    if S.keyF then table.insert(pressed, KEYCODES.F) end
+    -- Punch only counts when it comes from a real key press, so press whatever key the
+    -- player has bound to Punch in the game's settings (read from the game's own data)
+    if S.skPunch then
+        local d = plrData()
+        local key = d and d.Hotkeys and d.Hotkeys.Punch
+        if type(key) == "string" and #key == 1 and string.match(key, "%w") then
+            local vk = string.byte(string.upper(key))
+            if not table.find(pressed, vk) then table.insert(pressed, vk) end
+        end
+    end
+    if #pressed == 0 then return end
+    UI.suspendBlock(function()
+        for _, k in ipairs(pressed) do keypress(k) end
+        task.wait(0.08) -- hold long enough for the game to register the press
+        for _, k in ipairs(pressed) do keyrelease(k) end
+    end)
+end
+
+local function openFrame(name)
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local fr = sg and sg:FindFirstChild(name)
+    if fr then fr.Visible = true else UI.notify(name .. " not found") end
+end
+
+do (function() -- (scoped: keeps these helpers out of the top-level local limit)
+------------------------------------------------------------------------
+-- Hide the hotbar visually only. SetCoreGuiEnabled(Backpack, false) would
+-- unequip your tools, so this hides Roblox's own Backpack frame instead.
+------------------------------------------------------------------------
+local backpackConn = nil
+local function findBackpackFrame()
+    local ok, rg = pcall(function() return game:GetService("CoreGui"):FindFirstChild("RobloxGui") end)
+    return ok and rg and rg:FindFirstChild("Backpack") or nil
+end
+local function setBackpackHidden(hidden)
+    if not hidden and not backpackConn then return end
+    if backpackConn then
+        backpackConn:Disconnect()
+        backpackConn = nil
+    end
+    local f = findBackpackFrame()
+    if not f then
+        if hidden then UI.notify("Couldn't find the backpack bar") end
+        return
+    end
+    f.Visible = not hidden
+    if hidden then
+        backpackConn = f:GetPropertyChangedSignal("Visible"):Connect(function()
+            if f.Visible then f.Visible = false end
+        end)
+    end
+end
+UI.hideBackpack = setBackpackHidden -- runs whenever the dock opens / closes
+
+end)() end
+
+------------------------------------------------------------------------
+-- Teleport to an area (respects Tween / Guide mode)
+------------------------------------------------------------------------
+local function goToArea(area)
+    local cf = areaCFrame(area)
+    if not cf then
+        UI.notify(area.name .. " isn't loaded / not found")
+        return
+    end
+    if S.farmMode == "Guide" then
+        Guide.set("tp:" .. area.name, area.name, cf, area.esp, true)
+        UI.notify("Follow the arrow to " .. area.name)
+    else
+        task.spawn(travelTo, cf, S.farmSpeed)
+    end
+end
+
+------------------------------------------------------------------------
+-- BUILD UI
+------------------------------------------------------------------------
+-- ===== Died TP =====
+local secDied = Section("Died TP")
+local diedWeightLbl
+do (function()
+    local c1 = Card(secDied, "Teleport on Death")
+    Toggle(c1, { title = "Enabled", flag = "diedtp", callback = function(v) S.diedtp = v end })
+    Slider(c1, { title = "Speed (higher = slower)", min = 6, max = 20, default = 6, flag = "tpSpeed",
+        callback = function(v) S.tpSpeed = v end })
+    Toggle(c1, { title = "Auto Invisible", flag = "autoInvis", callback = function(v) S.autoInvis = v end })
+    Label(c1, { text = "Returns you to where you died", color = THEME.sub, size = 12 })
+
+    local c2 = Card(secDied, "Respawn Tools")
+    Toggle(c2, { title = "Fist Strength", flag = "OptFS", callback = function(v) S.fs = v end })
+    Toggle(c2, { title = "Body Toughness", flag = "OptBT", callback = function(v) S.bt = v end })
+    Toggle(c2, { title = "Psychic Power", flag = "OptPP", callback = function(v) S.pp = v end })
+    Toggle(c2, { title = "Chains", flag = "OptChains", callback = function(v) S.chains = v end })
+
+    local c3 = Card(secDied, "Weights")
+    Toggle(c3, { title = "Dumbbell", flag = "OptDumbbell", callback = function(v) S.dumbbell = v end })
+    diedWeightLbl = Label(c3, { text = "", color = THEME.sub, size = 12 })
+    Label(c3, { text = "Weight, chain and dumbbell numbers\nare picked from your stats.", color = THEME.sub,
+        size = 11, wrap = true })
+
+    local c4 = Card(secDied, "Passive Training")
+    Toggle(c4, { title = "Jump Power", default = true, flag = "OptJP", callback = function(v) S.jp = v end })
+    Toggle(c4, { title = "Walk Speed", default = true, flag = "OptWS", callback = function(v) S.ws = v end })
+    Label(c4, { text = "Movement weight is equipped on respawn\nwhen either of these is on.", color = THEME.sub,
+        size = 11, wrap = true, height = ITEM_H })
+end)() end
+
+-- ===== Autofarm =====
+local secFarm = Section("Autofarm")
+local farmStatusLbl, questStatusLbl
+do (function()
+    local c2 = Card(secFarm, "Stat Autofarm")
+    Toggle(c2, { title = "Enabled", flag = "farmOn", callback = function(v)
+        S.farmOn = v
+        if not v then
+            Guide.clear()
+            Farm.planId = nil
+        end
+    end })
+    Cycle(c2, { title = "Stat", values = { "Fist Strength", "Body Toughness", "Psychic Power", "Movement Speed", "Jump Force", "Fist + Body (pool)" },
+        default = "Fist Strength", flag = "farmStat", callback = function(v) S.farmStat = v end })
+    Cycle(c2, { title = "Travel", values = { "Tween", "Guide" }, default = "Tween", flag = "farmMode",
+        callback = function(v)
+            S.farmMode = v
+            if v == "Tween" then Guide.clear() end
+        end })
+    Slider(c2, { title = "Tween Speed (higher = slower)", min = 6, max = 20, default = 6, flag = "farmSpeed",
+        callback = function(v) S.farmSpeed = v end })
+
+    local c3 = Card(secFarm, "Autofarm Options")
+    Toggle(c3, { title = "Auto Use Training Tool", default = true, flag = "farmTrain",
+        callback = function(v) S.farmTrain = v end })
+    farmStatusLbl = Label(c3, { text = "Status: Off", color = THEME.sub, size = 12 })
+    Button(c3, { title = "Clear Guide Arrow", callback = function() Guide.clear() end })
+    Toggle(c3, { title = "Stay Invisible", default = true, flag = "farmInvis", callback = function(v) S.farmInvis = v end })
+
+    local c4 = Card(secFarm, "Weights & Safety")
+    Toggle(c4, { title = "Use Dumbbells (FS)", default = true, flag = "useDumbbell",
+        callback = function(v) S.useDumbbell = v end })
+    Toggle(c4, { title = "Use Chains (BT)", default = true, flag = "useChains",
+        callback = function(v) S.useChains = v end })
+    Slider(c4, { title = "BT: hide below HP", min = 10, max = 80, step = 5, default = 35, flag = "retreatHp",
+        format = function(v) return v .. "%" end,
+        callback = function(v) S.retreatHp = v end })
+    Label(c4, { text = FS_DUMBBELL_SPOT and "Dumbbell spot: set" or "Dumbbell spot: not set (trains in place)",
+        color = THEME.sub, size = 11 })
+
+    local c5 = Card(secFarm, "Auto Quests")
+    Toggle(c5, { title = "Claim Main Quest (Sath)", flag = "questMain", callback = function(v) S.questMain = v end })
+    Toggle(c5, { title = "Claim Daily Quests", flag = "questDaily", callback = function(v) S.questDaily = v end })
+    Toggle(c5, { title = "Claim Weekly Quests", flag = "questWeekly", callback = function(v) S.questWeekly = v end })
+    questStatusLbl = Label(c5, { text = "Quests: idle", color = THEME.sub, size = 11 })
+
+    local c6 = Card(secFarm, "Auto Claim")
+    Toggle(c6, { title = "Collection rewards", flag = "claimCollection", callback = function(v) S.claimCollection = v end })
+    Toggle(c6, { title = "NPC Index rewards", flag = "claimIndex", callback = function(v) S.claimIndex = v end })
+    Label(c6, { text = "Rewards are claimed when their Claim\nbutton appears (checked every 3s).", color = THEME.sub,
+        size = 10, wrap = true })
+end)() end
+
+-- ===== Teleports =====
+local secTp = Section("Teleports")
+local ppHandle
+for _, cat in ipairs(TRAINING) do
+    if cat.key == "PP" then
+        -- one card for every Psychic spot: Teleport picks the best one you've unlocked
+        local waterfall = cat.areas[1]
+        for _, a in ipairs(cat.areas) do
+            if a.thumb then waterfall = a end
+        end
+        ppHandle = Showcase(secTp, {
+            title = "Psychic Power", header = "Psychic Power  (best spot)",
+            sub = "", placeholder = "PP", thumb = waterfall.thumb, button = "Teleport",
+            callback = function()
+                local v = readStat("PP")
+                local area = v and bestArea("PP", v)
+                if area then
+                    goToArea(area)
+                else
+                    UI.notify(v and "No Psychic spot unlocked yet (needs 1M PP)" or "Can't read your PP")
+                end
+            end,
+        })
+        waterfall.handle = ppHandle -- lets the preview retry loop reload it
+        continue
+    end
+    for i, area in ipairs(cat.areas) do
+        area.handle = Showcase(secTp, {
+            title = area.name,
+            header = string.format("%s  %d/%d", cat.name, i, #cat.areas),
+            sub = (area.mult and (area.mult .. "  ") or "") .. (area.req and ((area.req > 0 and ("needs " .. formatNum(area.req)) or "no requirement")) or ""),
+            placeholder = area.req and (cat.key .. " " .. formatNum(area.req)) or cat.key,
+            thumb = area.thumb,
+            button = "Teleport",
+            callback = function() goToArea(area) end,
+        })
+    end
+end
+
+-- ===== Players =====
+local secPlayers = Section("Players")
+local playerCards = {}
+do (function()
+    local queued = false
+    local function tpToPlayer(plr)
+        local char = plr.Character
+        local r = char and char:FindFirstChild("HumanoidRootPart")
+        if not r then
+            UI.notify(plr.DisplayName .. " isn't loaded")
+            return
+        end
+        local cf = r.CFrame * CFrame.new(0, 0, 4) -- just behind them
+        if S.farmMode == "Guide" then
+            Guide.set("plr:" .. plr.UserId, plr.DisplayName, cf, char, true)
+            UI.notify("Follow the arrow to " .. plr.DisplayName)
+        else
+            task.spawn(travelTo, cf, S.farmSpeed)
+        end
+    end
+
+    local function rebuild()
+        UI.clearDynamic(secPlayers)
+        table.clear(playerCards)
+        local list = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= player and plr.Parent then table.insert(list, plr) end
+        end
+        table.sort(list, function(a, b) return a.DisplayName:lower() < b.DisplayName:lower() end)
+        if #list == 0 then
+            local c = Card(secPlayers, "No other players", true)
+            Label(c, { text = "You're the only one in this server.", color = THEME.sub, size = 12 })
+        end
+        for i, plr in ipairs(list) do
+            local h = Showcase(secPlayers, {
+                title = plr.DisplayName, header = string.format("Player  %d/%d", i, #list),
+                sub = "@" .. plr.Name, placeholder = string.upper(string.sub(plr.DisplayName, 1, 2)),
+                button = "Teleport", dynamic = true,
+                callback = function() tpToPlayer(plr) end,
+            })
+            h.player = plr
+            playerCards[plr] = h
+            if plr.Character then UI.queueThumb(function() h:SetThumb(plr.Character, true) end) end
+            task.spawn(function()
+                local ok, img = pcall(function()
+                    return Players:GetUserThumbnailAsync(plr.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150)
+                end)
+                if ok then h:SetImage(img) end
+            end)
+        end
+        UI.rebuild()
+    end
+    local function queueRebuild()
+        if queued then return end
+        queued = true
+        task.delay(1, function()
+            queued = false
+            if not S.Unloaded then rebuild() end
+        end)
+    end
+    local function hookPlayer(plr)
+        if plr == player then return end
+        track(plr.CharacterAdded:Connect(function(char)
+            task.wait(1.5) -- let the avatar finish loading its clothes / accessories
+            local h = playerCards[plr]
+            if h then h:SetThumb(char, true) end
+        end))
+    end
+    for _, plr in ipairs(Players:GetPlayers()) do hookPlayer(plr) end
+    track(Players.PlayerAdded:Connect(function(plr)
+        hookPlayer(plr)
+        queueRebuild()
+    end))
+    track(Players.PlayerRemoving:Connect(queueRebuild))
+    rebuild()
+end)() end
+
+-- ===== NPCs =====
+local secNpc = Section("NPCs")
+local npcButtons = {}
+local npcStatusLbl
+local function setNpcArea(n)
+    if S.npcArea == n then n = nil end
+    S.npcArea = n
+    for a, b in pairs(npcButtons) do b:SetActive(a == n) end
+    UI.notify(n and ("Farming NPC area " .. n) or "Stopped NPC autofarm")
+end
+-- saved with the config (autosave/autoload), so a rejoin mid-farm picks the same area back up
+Flags.npcArea = {
+    Get = function() return S.npcArea or 0 end,
+    Set = function(_, v)
+        v = tonumber(v)
+        if v and v > 0 and S.npcArea ~= v then
+            setNpcArea(v)
+        elseif (not v or v == 0) and S.npcArea then
+            setNpcArea(nil)
+        end
+    end,
+}
+do (function()
+    local c1 = Card(secNpc, "NPC Autofarm")
+    Cycle(c1, { title = "Mode", values = { "Melee", "Spot + Fireball" }, default = "Melee", flag = "npcMode",
+        callback = function(v) S.npcMode = v end })
+    Toggle(c1, { title = "Stay Invisible", default = true, flag = "stayInvis", callback = function(v) S.stayInvis = v end })
+    npcStatusLbl = Label(c1, { text = "Not farming", color = THEME.sub, size = 12 })
+    Button(c1, { title = "Load all NPC previews", sub = "Visits each area briefly, then returns", callback = function()
+        if S.questBusy then return end
+        local root = getRoot()
+        if not root then return end
+        S.questBusy = true -- pauses the farms while touring
+        local back = root.CFrame
+        for a = 1, 10 do
+            local spot = NPC_SPOTS[a]
+            if spot and not UI.npcThumbDone(a) then
+                UI.notify("Loading NPC area " .. a .. "...")
+                travelTo(CFrame.new(spot), S.farmSpeed)
+                local t0 = os.clock()
+                while os.clock() - t0 < 8 and not UI.npcThumbDone(a) do
+                    task.wait(0.5)
+                    UI.npcDiscover()
+                end
+            end
+        end
+        travelTo(back, S.farmSpeed)
+        S.questBusy = false
+        UI.notify("NPC previews loaded")
+    end })
+
+    -- skills are sent as the game's own commands (from its input script), so focus doesn't matter
+    local c2 = Card(secNpc, "Attacks")
+    Toggle(c2, { title = "Sphere Punch / fireball", default = true, flag = "keyR", callback = function(v) S.keyR = v end })
+    Toggle(c2, { title = "Punch (key press)", default = true, flag = "skPunch", callback = function(v) S.skPunch = v end })
+    Toggle(c2, { title = "Bullet Punch", default = true, flag = "skBullet", callback = function(v) S.skBullet = v end })
+    Toggle(c2, { title = "Fireball Spam (at mouse)", flag = "rspam", callback = function(v) S.rspam = v end })
+
+    local c2b = Card(secNpc, "Key Presses (old)")
+    Toggle(c2b, { title = "Auto press C", default = false, flag = "keyC", callback = function(v) S.keyC = v end })
+    Toggle(c2b, { title = "Auto press F", default = false, flag = "keyF", callback = function(v) S.keyF = v end })
+    Label(c2b, { text = "Only needed for skills not covered by\nthe Attacks card. Needs the game focused.",
+        color = THEME.sub, size = 10, wrap = true })
+
+    local c3 = Card(secNpc, "Shops")
+    Button(c3, { title = "Open Shard Shop", sub = "Spend shards", callback = function() openFrame("CraftFrame") end })
+    Button(c3, { title = "Open Item Shop", sub = "Second NPC shop", callback = function() openFrame("ItemShop_Frame") end })
+
+    for n = 1, 10 do
+        npcButtons[n] = Showcase(secNpc, {
+            title = "NPC Area " .. n,
+            header = string.format("NPC Area  %d/10", n),
+            sub = n == 8 and "Spot also hits area 7" or "Preview appears once one spawns",
+            placeholder = tostring(n),
+            button = "Farm", activeButton = "Stop",
+            callback = function() setNpcArea(n) end,
+        })
+    end
+end)() end
+
+-- previews are only taken from NPCs that have settled in place (see GetMonsterAreaNumber),
+-- and once an area has a preview it's kept for the session
+local thumbDone = {}
+function UI.npcThumbDone(a) return thumbDone[a] == true end
+
+-- The game's Index menu keeps a model of every NPC (named by its area number), loaded from the
+-- start, so previews no longer depend on an NPC having spawned near you.
+local function loadIndexPreviews()
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local mf = sg and sg:FindFirstChild("MenuFrame")
+    local idx = mf and mf:FindFirstChild("IndexFrame")
+    local sf = idx and idx:FindFirstChild("Container_SF")
+    if not sf then return end
+    for _, entry in ipairs(sf:GetChildren()) do
+        local vp = entry:FindFirstChild("NPC_Frame") and entry.NPC_Frame:FindFirstChild("ViewportFrame")
+        local wm = vp and vp:FindFirstChild("WorldModel")
+        for _, m in ipairs(wm and wm:GetChildren() or {}) do
+            local a = tonumber(m.Name)
+            if m:IsA("Model") and a and npcButtons[a] and not thumbDone[a] then
+                thumbDone[a] = npcButtons[a]:SetThumb(m)
+            end
+        end
+    end
+end
+local function discoverNpcThumbs()
+    for _, m in ipairs(MonstersFolder:GetChildren()) do
+        if m:IsA("Model") then
+            local a = GetMonsterAreaNumber(m)
+            if a and areaCache[m] and npcButtons[a] and not thumbDone[a] then
+                thumbDone[a] = npcButtons[a]:SetThumb(m)
+            end
+        end
+    end
+end
+track(MonstersFolder.ChildAdded:Connect(function(child)
+    if child:IsA("Model") then
+        GetMonsterAreaNumber(child) -- start its settle timer
+        task.delay(NPC_SETTLE + 0.2, discoverNpcThumbs)
+    end
+end))
+UI.npcDiscover = discoverNpcThumbs
+task.spawn(function()
+    pcall(loadIndexPreviews)
+    for _, m in ipairs(MonstersFolder:GetChildren()) do GetMonsterAreaNumber(m) end
+    while not S.Unloaded do
+        task.wait(NPC_SETTLE + 1)
+        pcall(loadIndexPreviews) -- in case the Index menu filled in late
+        local ok, err = pcall(discoverNpcThumbs)
+        if not ok then UI.log("[npc previews] " .. tostring(err)) end
+        task.wait(6)
+    end
+end)
+
+-- ===== Shards & Packs =====
+-- Packs, costs and drops come from the game's CraftFrame; shop presences from ItemShop_Frame;
+-- "do I own it" from the Presence page of the Collection menu.
+local Packs = { list = {}, presenceToPack = {}, names = {}, shop = {}, images = {} }
+do (function()
+    local function sg()
+        local pg = player:FindFirstChild("PlayerGui")
+        return pg and pg:FindFirstChild("ScreenGui")
+    end
+    local function trim(t) return (string.gsub(t or "", "^%s*(.-)%s*$", "%1")) end
+    Packs.trim = trim
+
+    function Packs.shards()
+        if Live.shards then return Live.shards end
+        local cf = sg() and sg():FindFirstChild("CraftFrame")
+        local lbl = cf and cf:FindFirstChild("Amount_txt")
+        return lbl and parseStat(lbl.Text) or nil
+    end
+
+    function Packs.packFrame(id)
+        local cf = sg() and sg():FindFirstChild("CraftFrame")
+        local lists = cf and cf:FindFirstChild("Container") and cf.Container:FindFirstChild("ItemLists")
+        return lists and lists:FindFirstChild(tostring(id))
+    end
+
+    function Packs.scan()
+        local cf = sg() and sg():FindFirstChild("CraftFrame")
+        local lists = cf and cf:FindFirstChild("Container") and cf.Container:FindFirstChild("ItemLists")
+        if not lists then return end
+        table.clear(Packs.list)
+        table.clear(Packs.presenceToPack)
+        table.clear(Packs.names)
+        table.clear(Packs.shop)
+        for _, pack in ipairs(lists:GetChildren()) do
+            local id = tonumber(pack.Name)
+            if id then
+                local btn = pack:FindFirstChild("Craft_x1_Btn")
+                local costLbl = btn and btn:FindFirstChild("Amount_txt")
+                local entry = { id = id, cost = costLbl and parseStat(costLbl.Text) or nil, presences = {}, image = "" }
+                local items = pack:FindFirstChild("Item_Frame")
+                for _, item in ipairs(items and items:GetChildren() or {}) do
+                    local tf = item:FindFirstChild("Text_Frame")
+                    local nameL = tf and tf:FindFirstChild("Name_Txt")
+                    local kindL = tf and tf:FindFirstChild("Size_Txt")
+                    local rarL = item:FindFirstChild("Rarity_Txt")
+                    local icon = item:FindFirstChild("icon_Img")
+                    local img = icon and icon:IsA("ImageLabel") and icon.Image or ""
+                    if nameL and kindL and kindL.Text == "Presence" then
+                        local name = trim(nameL.Text)
+                        table.insert(entry.presences, { name = name, chance = rarL and rarL.Text or "?", image = img })
+                        Packs.presenceToPack[name] = entry
+                        Packs.images[name] = img
+                    elseif kindL and kindL.Text == "Wings" and img ~= "" then
+                        entry.image = img -- each pack's wings are its icon
+                        entry.wings = nameL and trim(nameL.Text) or nil
+                    end
+                end
+                Packs.list[id] = entry
+            end
+        end
+        for id = 1, 50 do
+            local e = Packs.list[id]
+            if e then
+                for _, pr in ipairs(e.presences) do table.insert(Packs.names, pr.name) end
+            end
+        end
+        -- shop-only presences bought with shards
+        local shop = sg() and sg():FindFirstChild("ItemShop_Frame")
+        local rows = shop and shop:FindFirstChild("Container_Frame")
+        rows = rows and rows:FindFirstChild("ItemList_ScrollFrame")
+        for _, row in ipairs(rows and rows:GetChildren() or {}) do
+            if row:GetAttribute("Type") == "Aura" then
+                local info = row:FindFirstChild("Info_Frame")
+                local nameL = info and info:FindFirstChild("Name_Txt")
+                local buy = row:FindFirstChild("Buttons_Frame") and row.Buttons_Frame:FindFirstChild("BuyShard_TxtBtn")
+                local priceL = buy and buy:FindFirstChild("BuyShardPrice_Txt")
+                if nameL and buy then
+                    local name = trim(nameL.Text)
+                    local price = priceL and parseStat(string.gsub(priceL.Text, "Buy", "")) or nil
+                    local icon = row:FindFirstChild("ItemBox_Frame") and row.ItemBox_Frame:FindFirstChild("Icon_Img")
+                    Packs.shop[name] = { name = name, price = price, button = buy, image = icon and icon.Image or "" }
+                    if not Packs.images[name] or Packs.images[name] == "" then Packs.images[name] = icon and icon.Image or "" end
+                    if not Packs.presenceToPack[name] then table.insert(Packs.names, name .. " (shop)") end
+                end
+            end
+        end
+    end
+
+    -- Owned = the Collection menu shows its name (unowned ones are hidden behind a "?")
+    function Packs.owns(name)
+        local s = sg()
+        local mf = s and s:FindFirstChild("MenuFrame")
+        local cont = mf and mf:FindFirstChild("CollectionFrame")
+        cont = cont and cont:FindFirstChild("Container_SF")
+        cont = cont and cont:FindFirstChild("Aura_Frame")
+        cont = cont and cont:FindFirstChild("Container")
+        if cont then
+            for _, e in ipairs(cont:GetChildren()) do
+                local n = e:FindFirstChild("Name_Txt")
+                if n and trim(n.Text) == name then
+                    local owned = e:FindFirstChild("Owned_Txt")
+                    local hide = e:FindFirstChild("Hide_Img")
+                    return n.Visible or (owned and owned.Visible) or (hide and not hide.Visible) or false
+                end
+            end
+        end
+        return false
+    end
+
+    -- Open a pack: x1 uses the known remote; x3 / x9 press the game's own buttons
+    function Packs.open(id, amount)
+        if amount == 1 then
+            fire("Craft_Request", { craftID = tostring(id), Type = "Set" })
+            return true
+        end
+        local pf = Packs.packFrame(id)
+        local btn = pf and pf:FindFirstChild("Craft_x" .. amount .. "_Btn")
+        if btn and UI.clickButton and UI.clickButton(btn) then return true end
+        for _ = 1, amount do -- fallback: same number of single opens
+            fire("Craft_Request", { craftID = tostring(id), Type = "Set" })
+            task.wait(0.15)
+        end
+        return true
+    end
+
+    pcall(Packs.scan)
+end)() end
+
+-- Icon picker: a grid of tiles that pops up above the dock
+local Picker = {}
+do (function()
+    local frame = create("Frame", {
+        Name = "Picker", AnchorPoint = Vector2.new(0.5, 1), Position = UDim2.new(0.5, 0, 0, -10),
+        Size = UDim2.fromOffset(660, 330), BackgroundColor3 = THEME.card, Visible = false, ZIndex = 20, Parent = dock,
+    }, { corner(14), stroke(THEME.accent, 0.4, 1) })
+    local title = text(frame, {
+        Position = UDim2.fromOffset(16, 10), Size = UDim2.new(1, -80, 0, 22), Font = Enum.Font.GothamBold,
+        TextSize = 16, ZIndex = 21,
+    })
+    local close = create("TextButton", {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 8), Size = UDim2.fromOffset(60, 26),
+        BackgroundColor3 = THEME.off, Text = "Close", Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = THEME.text, ZIndex = 21, Parent = frame,
+    }, { corner(8) })
+    local grid = create("ScrollingFrame", {
+        Position = UDim2.fromOffset(10, 42), Size = UDim2.new(1, -20, 1, -52), BackgroundTransparency = 1,
+        BorderSizePixel = 0, ScrollBarThickness = 5, AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        CanvasSize = UDim2.new(), ZIndex = 21, Parent = frame,
+    }, {
+        create("UIGridLayout", { CellSize = UDim2.fromOffset(98, 120), CellPadding = UDim2.fromOffset(8, 8),
+            SortOrder = Enum.SortOrder.LayoutOrder }),
+    })
+    close.MouseButton1Click:Connect(function() frame.Visible = false end)
+
+    -- entries: { label, image, sub, tag, tagColor, value }
+    function Picker.open(titleText, entries, onPick)
+        for _, c in ipairs(grid:GetChildren()) do
+            if c:IsA("GuiObject") then c:Destroy() end
+        end
+        title.Text = titleText
+        for i, e in ipairs(entries) do
+            local tile = create("TextButton", {
+                BackgroundColor3 = THEME.item, Text = "", AutoButtonColor = true, LayoutOrder = i, ZIndex = 22, Parent = grid,
+            }, { corner(10) })
+            create("ImageLabel", {
+                AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6), Size = UDim2.fromOffset(68, 68),
+                BackgroundTransparency = 1, Image = e.image or "", ScaleType = Enum.ScaleType.Fit, ZIndex = 23, Parent = tile,
+            })
+            if not e.image or e.image == "" then
+                text(tile, { Position = UDim2.fromOffset(0, 18), Size = UDim2.new(1, 0, 0, 40), Text = e.icon or "-",
+                    TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, TextSize = 28,
+                    TextColor3 = THEME.accent, ZIndex = 23 })
+            end
+            text(tile, { Position = UDim2.fromOffset(4, 76), Size = UDim2.new(1, -8, 0, 16), Text = e.label,
+                TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, TextSize = 11, ZIndex = 23 })
+            text(tile, { Position = UDim2.fromOffset(4, 92), Size = UDim2.new(1, -8, 0, 13), Text = e.sub or "",
+                TextXAlignment = Enum.TextXAlignment.Center, TextSize = 10, TextColor3 = THEME.sub, ZIndex = 23 })
+            if e.tag then
+                text(tile, { Position = UDim2.fromOffset(4, 105), Size = UDim2.new(1, -8, 0, 12), Text = e.tag,
+                    TextXAlignment = Enum.TextXAlignment.Center, TextSize = 9, Font = Enum.Font.GothamBold,
+                    TextColor3 = e.tagColor or THEME.good, ZIndex = 23 })
+            end
+            tile.MouseButton1Click:Connect(function()
+                frame.Visible = false
+                onPick(e.value)
+            end)
+        end
+        frame.Visible = true
+    end
+    function Picker.close() frame.Visible = false end
+end)() end
+
+local secShards = Section("Shards")
+local shardStatusLbl, presenceInfoLbl, packInfoLbl
+do (function()
+    -- card 1: open a chosen pack
+    local c1 = Card(secShards, "Open Packs")
+    Toggle(c1, { title = "Auto open", flag = "autoOpen", callback = function(v) S.autoOpen = v end })
+    local packBtn
+    local function packLabel()
+        local e = Packs.list[S.openPack]
+        return string.format("Pack %d", S.openPack), e and (formatNum(e.cost) .. " shards" .. (e.wings and ("  |  " .. e.wings) or "")) or ""
+    end
+    local function setPack(id)
+        S.openPack = tonumber(id) or 1
+        local t, sub = packLabel()
+        packBtn:SetText("Pack: " .. t)
+        packBtn:SetSub(sub)
+        local e = Packs.list[S.openPack]
+        if e and e.image ~= "" then packBtn:SetImage(e.image) end
+    end
+    packBtn = Button(c1, { title = "Pack: Pack 1", sub = "", thumb = false, callback = function()
+        pcall(Packs.scan)
+        local entries = {}
+        for id = 1, 50 do
+            local e = Packs.list[id]
+            if e then
+                table.insert(entries, {
+                    label = "Pack " .. id, image = e.image, icon = tostring(id), value = id,
+                    sub = formatNum(e.cost) .. " each",
+                    tag = id == S.openPack and "SELECTED" or nil,
+                })
+            end
+        end
+        Picker.open("Choose a pack", entries, setPack)
+    end })
+    Flags.openPack = { Get = function() return S.openPack end, Set = function(_, v) setPack(v) end }
+    Cycle(c1, { title = "Amount", values = { "x1", "x3", "x9" }, default = "x1", flag = "openAmount",
+        callback = function(v) S.openAmount = tonumber(string.match(v, "%d+")) or 1 end })
+    Input(c1, { title = "Keep at least", flag = "keepShards", callback = function(v) S.keepShards = v end })
+
+    -- card 2: hunt a presence (packs or shop)
+    local c2 = Card(secShards, "Presence Hunt")
+    local presBtn
+    local function setPresence(name)
+        S.presenceGoal = (name and name ~= "") and name or "Off"
+        if S.presenceGoal == "Off" then
+            presBtn:SetText("Target: none")
+            presBtn:SetSub("Click to choose a presence")
+            presBtn:SetImage("")
+        else
+            presBtn:SetText("Target: " .. S.presenceGoal)
+            local pack, shop = Packs.presenceToPack[S.presenceGoal], Packs.shop[S.presenceGoal]
+            presBtn:SetSub(pack and ("Pack " .. pack.id) or (shop and ("Shop  |  " .. formatNum(shop.price))) or "")
+            presBtn:SetImage(Packs.images[S.presenceGoal] or "")
+        end
+    end
+    presBtn = Button(c2, { title = "Target: none", sub = "Click to choose a presence", thumb = false, callback = function()
+        pcall(Packs.scan)
+        local entries = { { label = "None", icon = "X", value = "", sub = "stop hunting" } }
+        local seen = {}
+        for id = 1, 50 do
+            local e = Packs.list[id]
+            for _, pr in ipairs(e and e.presences or {}) do
+                if not seen[pr.name] then
+                    seen[pr.name] = true
+                    local owned = Packs.owns(pr.name)
+                    table.insert(entries, { label = pr.name, image = pr.image, value = pr.name,
+                        sub = "Pack " .. id .. "  " .. pr.chance,
+                        tag = owned and "OWNED" or nil })
+                end
+            end
+        end
+        -- shop presences: cheapest first
+        local shopList = {}
+        for _, sh in pairs(Packs.shop) do table.insert(shopList, sh) end
+        table.sort(shopList, function(a, b) return (a.price or math.huge) < (b.price or math.huge) end)
+        for _, sh in ipairs(shopList) do
+            local name = sh.name
+            if not seen[name] then
+                seen[name] = true
+                table.insert(entries, { label = name, image = sh.image, value = name,
+                    sub = "Shop " .. formatNum(sh.price),
+                    tag = Packs.owns(name) and "OWNED" or nil })
+            end
+        end
+        Picker.open("Choose a presence to hunt", entries, setPresence)
+    end })
+    Flags.presenceGoal = { Get = function() return S.presenceGoal end, Set = function(_, v) setPresence(v ~= "Off" and v or nil) end }
+    Toggle(c2, { title = "Hunt it", flag = "hunt", callback = function(v) S.hunt = v end })
+    presenceInfoLbl = Label(c2, { text = "", color = THEME.sub, size = 11, wrap = true })
+    Label(c2, { text = "Opens its pack (Amount from Open Packs) or buys it\nfrom the shop when affordable, until owned.",
+        color = THEME.sub, size = 10, wrap = true })
+
+    -- card 3: shard goal + status
+    local c3 = Card(secShards, "Shard Goal")
+    shardStatusLbl = Label(c3, { text = "Shards: ?", size = 12 })
+    Input(c3, { title = "Stop NPC farm at", flag = "shardGoal", callback = function(v) S.shardGoal = v ~= "" and v or "Off" end })
+    packInfoLbl = Label(c3, { text = "", color = THEME.sub, size = 11 })
+    Label(c3, { text = "Type amounts like 500K, 2.5M or 1200.\nLeave empty for off.", color = THEME.sub, size = 10, wrap = true })
+
+    task.defer(function()
+        setPack(S.openPack or 1)
+        setPresence(S.presenceGoal ~= "Off" and S.presenceGoal or nil)
+    end)
+end)() end
+
+-- ===== Servers =====
+local secServers = Section("Servers")
+do (function()
+    local placeId = game.PlaceId
+    local currentJobId = game.JobId
+    local reqFn = request or http_request or (syn and syn.request) or (http and http.request)
+    local sortMode, excludeFull = "Most Players", false
+    local serversList, loadedPool, isFetching, ready = {}, nil, false, false
+    local MAX_ROWS = 40
+
+    local function fetchJson(url)
+        if reqFn then
+            local ok, res = pcall(reqFn, { Url = url, Method = "GET", Headers = { ["Accept"] = "application/json" } })
+            if not ok or type(res) ~= "table" then return nil, tostring(res), 0 end
+            if res.StatusCode ~= 200 then return nil, "HTTP " .. tostring(res.StatusCode), res.StatusCode end
+            local pOk, data = pcall(function() return HttpService:JSONDecode(res.Body or "") end)
+            if not pOk or type(data) ~= "table" then return nil, "JSON decode error", res.StatusCode end
+            return data, nil, 200
+        end
+        local ok, raw = pcall(function() return game:HttpGet(url) end)
+        if not ok then return nil, tostring(raw), 0 end
+        local pOk, data = pcall(function() return HttpService:JSONDecode(raw) end)
+        if not pOk or type(data) ~= "table" then return nil, "JSON decode error", 0 end
+        return data, nil, 200
+    end
+
+    local c1 = Card(secServers, "Server Browser")
+    local status
+
+    local function join(srv)
+        TeleportService:TeleportToPlaceInstance(placeId, srv.id, player)
+    end
+
+    local function renderList()
+        local filtered = {}
+        for _, srv in ipairs(serversList) do
+            if not excludeFull or (srv.playing or 0) < (srv.maxPlayers or 0) then
+                table.insert(filtered, srv)
+            end
+        end
+        table.sort(filtered, function(a, b)
+            local pa, pb = a.playing or 0, b.playing or 0
+            local ga, gb = a.ping or 9999, b.ping or 9999
+            if sortMode == "Least Players" then
+                if pa ~= pb then return pa < pb end
+                return ga < gb
+            elseif sortMode == "Lowest Ping" then
+                if ga ~= gb then return ga < gb end
+                return pa > pb
+            end
+            if pa ~= pb then return pa > pb end
+            return ga < gb
+        end)
+        UI.clearDynamic(secServers)
+        local total = math.min(#filtered, MAX_ROWS)
+        local card
+        for i = 1, total do
+            if (i - 1) % 4 == 0 then
+                card = Card(secServers, string.format("Servers %d-%d of %d", i, math.min(i + 3, total), total), true)
+            end
+            ServerRow(card, filtered[i], filtered[i].id == currentJobId, join)
+        end
+        UI.rebuild()
+        status:Set(string.format("Showing %d of %d servers", total, #filtered))
+    end
+
+    local function loadServers()
+        if isFetching then return end
+        isFetching = true
+        status:Set("Fetching public servers...")
+        local merged, seen = {}, {}
+        local lastErr, lastStatus
+        local function addPage(order)
+            local url = string.format(
+                "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&excludeFullGames=%s&limit=100",
+                placeId, order, tostring(excludeFull))
+            local data, err, code = fetchJson(url)
+            if data and type(data.data) == "table" then
+                for _, srv in ipairs(data.data) do
+                    if srv.id and not seen[srv.id] then
+                        seen[srv.id] = true
+                        table.insert(merged, srv)
+                    end
+                end
+                return true
+            end
+            lastErr, lastStatus = err, code
+            return false
+        end
+        local ok
+        if sortMode == "Lowest Ping" then
+            local a = addPage("Desc")
+            task.wait(0.25)
+            local b = addPage("Asc")
+            ok = a or b
+        else
+            ok = addPage(sortMode == "Least Players" and "Asc" or "Desc")
+        end
+        isFetching = false
+        if not ok then
+            status:Set(lastStatus == 429 and "Rate limited - wait, then Refresh" or ("Failed: " .. tostring(lastErr)))
+            return
+        end
+        loadedPool = sortMode
+        serversList = merged
+        renderList()
+    end
+
+    Cycle(c1, { title = "Sort", values = { "Most Players", "Least Players", "Lowest Ping" }, default = "Most Players",
+        callback = function(v)
+            sortMode = v
+            if not ready then return end
+            if loadedPool ~= sortMode or #serversList == 0 then task.spawn(loadServers) else renderList() end
+        end })
+    Toggle(c1, { title = "Exclude Full", callback = function(v)
+        excludeFull = v
+        if ready then task.spawn(loadServers) end
+    end })
+    Button(c1, { title = "Refresh", sub = "Fetch the server list again", callback = function() task.spawn(loadServers) end })
+    status = Label(c1, { text = "Loading servers...", color = THEME.sub, size = 12 })
+    ready = true
+    task.spawn(loadServers)
+end)() end
+
+-- ===== Settings =====
+local secSettings = Section("Settings")
+local CFG_DIR = "SPTSGui"
+-- one config per Roblox account, so two instances never overwrite each other
+local CFG_FILE = CFG_DIR .. "/config_" .. player.UserId .. ".json"
+local AUTO_FILE = CFG_DIR .. "/autoload_" .. player.UserId .. ".txt"   -- "0" = off, missing/"1" = on
+local AUTOSAVE_FILE = CFG_DIR .. "/autosave_" .. player.UserId .. ".txt" -- "0" = off, missing/"1" = on
+local LEGACY_CFG = CFG_DIR .. "/config.json"
+local RELOAD_FILE = CFG_DIR .. "/spts_gui.luau"
+local canFS = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+
+local function ensureDir()
+    if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(CFG_DIR) then
+        makefolder(CFG_DIR)
+    end
+end
+
+local function readSwitch(file)
+    if not canFS then return false end
+    local ok, v = pcall(function() return isfile(file) and readfile(file) or nil end)
+    return not ok or v ~= "0" -- on unless explicitly turned off
+end
+local function writeSwitch(file, on)
+    if not canFS then return end
+    ensureDir()
+    pcall(writefile, file, on and "1" or "0")
+end
+
+local function configJson()
+    local data = {}
+    for k, h in pairs(Flags) do data[k] = h:Get() end
+    return HttpService:JSONEncode(data)
+end
+
+local lastSavedJson = nil
+local function saveConfig(quiet)
+    if not canFS then
+        if not quiet then UI.notify("Executor has no file functions") end
+        return
+    end
+    ensureDir()
+    local json = configJson()
+    local ok = pcall(writefile, CFG_FILE, json)
+    if ok then lastSavedJson = json end
+    if not quiet then UI.notify(ok and ("Saved config for " .. player.Name) or "Couldn't save config") end
+end
+
+local function loadConfig(quiet)
+    if not canFS then return false end
+    local file = isfile(CFG_FILE) and CFG_FILE or (isfile(LEGACY_CFG) and LEGACY_CFG) or nil
+    if not file then
+        if not quiet then UI.notify("No saved config for " .. player.Name) end
+        return false
+    end
+    local ok, data = pcall(function() return HttpService:JSONDecode(readfile(file)) end)
+    if not ok or type(data) ~= "table" then
+        UI.notify("Config file is broken")
+        return false
+    end
+    for k, v in pairs(data) do
+        if Flags[k] then Flags[k]:Set(v) end
+    end
+    if not quiet then UI.notify("Loaded config for " .. player.Name) end
+    return true
+end
+
+do (function() -- (scoped: keeps these helpers out of the top-level local limit)
+------------------------------------------------------------------------
+-- Anti-AFK + reload after rejoin
+------------------------------------------------------------------------
+-- Roblox fires Idled after ~2 min without input and kicks at 20 min; a fake
+-- right-click resets that timer.
+local VirtualUser = game:GetService("VirtualUser")
+local function fakeInput()
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end
+track(player.Idled:Connect(function()
+    if S.antiAfk then fakeInput() end
+end))
+-- Some games run their own AFK timer instead of Roblox's, so also poke input every 3 minutes
+task.spawn(function()
+    while not S.Unloaded do
+        task.wait(180)
+        if S.antiAfk and not S.Unloaded then fakeInput() end
+    end
+end)
+
+-- When this client teleports (game rejoin, server hop), queue the script to run
+-- again in the new server. Needs the script file in the executor's workspace folder.
+local queueTp = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+local RELOAD_CODE = string.format(
+    'if isfile and isfile(%q) then loadstring(readfile(%q))() end', RELOAD_FILE, RELOAD_FILE)
+local queued = false
+local function queueReload()
+    if queued or not queueTp or not S.reloadOnRejoin or S.Unloaded then return end
+    queued = pcall(queueTp, RELOAD_CODE)
+end
+-- queue straight away as well as on teleport: some rejoins never fire OnTeleport on the client
+task.delay(3, queueReload)
+track(player.OnTeleport:Connect(function(state)
+    if state == Enum.TeleportState.Started then queueReload() end
+end))
+-- tell the user up-front if reloading can't work
+task.delay(4, function()
+    if not S.reloadOnRejoin then return end
+    if not queueTp then
+        UI.notify("Executor has no queue_on_teleport - use auto-execute instead")
+    elseif not (canFS and isfile(RELOAD_FILE)) then
+        UI.notify("Reload file missing: save the script as workspace/" .. RELOAD_FILE)
+    end
+end)
+
+end)() end
+
+local function unload()
+    S.Unloaded = true
+    S.farmOn = false
+    S.npcArea = nil
+    Guide.clear()
+    if UI.hideBackpack then pcall(UI.hideBackpack, false) end
+    for reason in pairs(Noclip.reasons) do Noclip.set(reason, false) end
+    for _, c in ipairs(Connections) do pcall(function() c:Disconnect() end) end
+    pcall(function() CAS:UnbindAction("SPTSWheel") end)
+    pcall(function() CAS:UnbindAction("SPTSBlockKeys") end)
+    local root = getRoot()
+    if root then
+        root.Anchored = false
+        local bv = root:FindFirstChild("SPTSHold")
+        if bv then bv:Destroy() end
+    end
+    gui:Destroy()
+    genv.SPTSUnload = nil
+end
+genv.SPTSUnload = unload
+
+do (function()
+    local c1 = Card(secSettings, "Config  (" .. player.Name .. ")")
+    local autoOn = readSwitch(AUTO_FILE)
+    UI.autosave = readSwitch(AUTOSAVE_FILE)
+    Toggle(c1, { title = "Autoload on start", default = autoOn, callback = function(v) writeSwitch(AUTO_FILE, v) end })
+    Toggle(c1, { title = "Autosave changes", default = UI.autosave, callback = function(v)
+        UI.autosave = v
+        writeSwitch(AUTOSAVE_FILE, v)
+    end })
+    Button(c1, { title = "Save Now", sub = "Settings are saved per Roblox account", callback = function() saveConfig(false) end })
+    Button(c1, { title = "Unload Script", sub = "Removes the UI and stops every loop", callback = unload })
+
+    local c2 = Card(secSettings, "Controls")
+    Label(c2, { text = "<b>RightShift</b>  open / close" })
+    Label(c2, { text = "<b>Mouse wheel</b>  slide between cards" })
+    Label(c2, { text = "<b>A / D</b> or <b>Left / Right</b>  slide between cards" })
+    Label(c2, { text = "Click a side card to jump to it", color = THEME.sub, size = 12 })
+
+    local c4 = Card(secSettings, "Session")
+    Toggle(c4, { title = "Anti-AFK", default = true, flag = "antiAfk", callback = function(v) S.antiAfk = v end })
+    Toggle(c4, { title = "Reload after rejoin / hop", default = true, flag = "reloadOnRejoin",
+        callback = function(v) S.reloadOnRejoin = v end })
+    Toggle(c4, { title = "Return to last spot on join", default = true, flag = "returnSpot",
+        callback = function(v) S.returnSpot = v end })
+    Label(c4, { text = "Uses the Died TP speed. Skipped if a farm\nis running (it moves you itself).", color = THEME.sub,
+        size = 10, wrap = true })
+
+    local c3 = Card(secSettings, "Appearance")
+    Cycle(c3, { title = "Theme", values = THEME_ORDER, default = "Midnight", flag = "theme",
+        callback = function(v) UI.applyTheme(v) end })
+    Slider(c3, { title = "Panel opacity", min = 40, max = 100, step = 5, default = 95, flag = "panelOpacity",
+        format = function(v) return v .. "%" end,
+        callback = function(v) dockBg.BackgroundTransparency = 1 - v / 100 end })
+    Slider(c3, { title = "Preview spin speed", min = 0, max = 2, step = 0.25, default = 0.5, flag = "spinSpeed",
+        format = function(v) return string.format("%.2f", v) end,
+        callback = function(v) UI.spinSpeed = v end })
+
+    -- autoload first, THEN start autosaving, so the defaults never overwrite your saved settings
+    task.defer(function()
+        if autoOn then
+            local loaded = loadConfig(true)
+            if loaded then UI.notify("Loaded settings for " .. player.Name) end
+        end
+        task.wait(1)
+        lastSavedJson = configJson()
+
+        -- remember where you are (every 5s) and go back there after a rejoin
+        local POS_FILE = CFG_DIR .. "/lastpos_" .. player.UserId .. ".json"
+        if canFS then
+            local ok, data = pcall(function() return HttpService:JSONDecode(readfile(POS_FILE)) end)
+            if S.returnSpot and ok and type(data) == "table" and data.x and os.time() - (data.t or 0) < 900
+                and not S.farmOn and not S.npcArea then
+                local root = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+                    or (player.CharacterAdded:Wait() and player.Character:WaitForChild("HumanoidRootPart", 10))
+                task.wait(2) -- let the character finish spawning
+                local target = Vector3.new(data.x, data.y, data.z)
+                if root and (root.Position - target).Magnitude > 20 then
+                    UI.notify("Returning to where you were")
+                    travelTo(CFrame.new(target), S.tpSpeed)
+                end
+            end
+            task.spawn(function()
+                while not S.Unloaded do
+                    task.wait(5)
+                    local r = getRoot()
+                    if r then
+                        pcall(writefile, POS_FILE, HttpService:JSONEncode({
+                            x = r.Position.X, y = r.Position.Y, z = r.Position.Z, t = os.time() }))
+                    end
+                end
+            end)
+        end
+        task.spawn(function()
+            while not S.Unloaded do
+                task.wait(3)
+                if UI.autosave and canFS then
+                    local json = configJson()
+                    if json ~= lastSavedJson then saveConfig(true) end
+                end
+            end
+        end)
+    end)
+end)() end
+
+UI.rebuild()
+UI.setOpen(true)
+
+-- remember which card you were looking at (saved with the config), so a rejoin opens on it
+Flags.uiCard = {
+    Get = function()
+        local c = UI.cards[UI.index]
+        return c and (c.section.name .. "|" .. tostring(c.title)) or ""
+    end,
+    Set = function(_, v)
+        if type(v) ~= "string" or v == "" then return end
+        local secName, title = string.match(v, "^(.-)|(.*)$")
+        local fallback
+        for _, c in ipairs(UI.cards) do
+            if c.section.name == secName then
+                if c.title == title then
+                    UI.focusCard(c)
+                    return
+                end
+                fallback = fallback or c
+            end
+        end
+        -- e.g. a server list page that doesn't exist yet: open that tab instead
+        if fallback then UI.focusCard(fallback) end
+    end,
+}
+
+------------------------------------------------------------------------
+-- LOOPS
+------------------------------------------------------------------------
+-- Invisibility: the skill makes your body parts transparent, so read the torso's
+-- Transparency. Only re-cast when visible (casting again while invisible may cancel it).
+local lastInvisCast = 0
+local function isInvisible()
+    if Live.invisible ~= nil then return Live.invisible end
+    local c = player.Character
+    local torso = c and (c:FindFirstChild("UpperTorso") or c:FindFirstChild("Torso"))
+    if not torso then return true end
+    return torso.Transparency >= 0.3
+end
+-- enabled = the caller's own "stay invisible" setting
+local function keepInvisible(enabled)
+    if enabled == nil then enabled = S.stayInvis end
+    if not enabled or isInvisible() then return end
+    if os.clock() - lastInvisCast < 2 then return end -- give the server time to apply it
+    lastInvisCast = os.clock()
+    fire("Skill_Invisible")
+end
+
+do (function() -- (scoped: keeps these helpers out of the top-level local limit)
+-- Stat autofarm
+local TRAINING_TOOL_NAMES = { "Fist Training", "Fist Training2", "Push Up", "Meditate", "BTWeight" }
+local function hasTool(name)
+    local char = player.Character
+    local bp = player:FindFirstChild("Backpack")
+    return (char and char:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+end
+local function stowOtherTools(keep)
+    local char, bp = player.Character, player:FindFirstChild("Backpack")
+    if not char or not bp then return end
+    for _, n in ipairs(TRAINING_TOOL_NAMES) do
+        if n ~= keep then
+            local t = char:FindFirstChild(n)
+            if t and t:IsA("Tool") then t.Parent = bp end
+        end
+    end
+end
+
+-- Works out where to train and with what:
+--   area/cf  where to stand (cf nil + area nil = train where you are)
+--   tool     tool to equip, click = keep clicking it, once = click once (meditate)
+--   weight   { remote, number } sent once after equipping (dumbbell / chain number)
+local function farmPlan(key, value)
+    if key == "FSBT" then
+        -- The wiki notes that lifting a dumbbell while standing in a BT pool trains BOTH stats:
+        -- stand in the best pool your BT allows (no chain, it's a tool) and punch / lift there.
+        local fs = readStat("FS")
+        local area = bestArea("BT", value)
+        local tier = S.useDumbbell and hasTool("Fist Training2") and fs and bestDumbbell(fs) or nil
+        return {
+            id = "fsbt:" .. (area and area.name or "none") .. ":" .. tostring(tier),
+            area = area, name = area and area.name, cf = area and areaCFrame(area),
+            label = (area and ("FS + BT at " .. area.name) or "FS + BT (no pool unlocked)")
+                .. (tier and (" with dumbbell " .. tier) or ""),
+            tool = tier and "Fist Training2" or "Fist Training", click = true,
+            weight = tier and { "FistWeight_Request", tier } or nil,
+        }
+    end
+    if key == "MS" or key == "JF" then
+        -- the game's AFK pads: treadmills train MS, jump pads train JF; the weight multiplies it
+        local folder = resolvePath(key == "MS" and "Map.AFK_MS" or "Map.AFK_JS")
+        local pad = folder and folder:FindFirstChildWhichIsA("BasePart")
+        local w = bestWeight()
+        local name = key == "MS" and "AFK treadmill" or "AFK jump pad"
+        return {
+            id = "afk" .. key .. (w or 0), name = name, zone = pad,
+            cf = pad and CFrame.new(pad.Position) or nil,
+            label = "Training on the " .. name .. (w and (" with weight " .. w) or ""),
+            weight = w and { "EquipWeight_Request", w } or nil,
+        }
+    end
+    local margin = 1
+    if key == "FS" and S.useDumbbell and hasTool("Fist Training2") then
+        local tier
+        for i, req in ipairs(DUMBBELLS) do
+            if value >= req then tier = i end
+        end
+        if tier then
+            return {
+                id = "dumbbell" .. tier, label = "Dumbbell " .. tier, name = "Dumbbell spot",
+                cf = FS_DUMBBELL_SPOT and CFrame.new(FS_DUMBBELL_SPOT) or nil,
+                tool = "Fist Training2", click = true, weight = { "FistWeight_Request", tier },
+            }
+        end
+    end
+    if key == "BT" and S.useChains and hasTool("BTWeight") then
+        -- a heavier chain in the first pool beats a lighter chain in the last pool, so try the heaviest first
+        for c = #CHAINS, 1, -1 do
+            for i = #CHAINS[c], 1, -1 do
+                if value >= CHAINS[c][i] * margin then
+                    local area = TRAINING_BY_KEY.BT.areas[i]
+                    return {
+                        id = "chain" .. c .. ":" .. area.name, label = "Chain " .. c .. " at " .. area.name,
+                        area = area, name = area.name, cf = areaCFrame(area),
+                        tool = "BTWeight", weight = { "BTWeight_Request", c },
+                    }
+                end
+            end
+        end
+    end
+    local area = bestArea(key, value, margin)
+    local plan = {
+        id = area and area.name or ("none" .. key), area = area, name = area and area.name,
+        cf = area and areaCFrame(area),
+        label = area and ("Training at " .. area.name) or "No area unlocked - training in place",
+    }
+    if key == "FS" then
+        plan.tool, plan.click = "Fist Training", true
+    elseif key == "PP" then
+        plan.tool, plan.once = "Meditate", true
+    elseif not area then
+        plan.tool, plan.click = "Push Up", true
+    end
+    return plan
+end
+
+task.spawn(function()
+    while not S.Unloaded do
+        local waitTime = 0.25
+        if S.farmOn then
+            local key = STAT_KEY_BY_NAME[S.farmStat]
+            local value = readStat(key == "FSBT" and "BT" or key)
+            local root = getRoot()
+            if not value then
+                Farm.status = "Can't read " .. key .. " from the menu"
+            elseif root and not travelling and not S.questBusy then
+                keepInvisible(S.farmInvis)
+                local plan = farmPlan(key, value)
+                if plan.id ~= Farm.planId then
+                    Farm.planId = plan.id
+                    Farm.arrived = false
+                    Farm.meditating = false
+                    Farm.weightSent = nil
+                    Guide.clear()
+                    stowOtherTools(plan.tool)
+                end
+
+                -- BT pools hurt: below the HP threshold hide at the dumbbell spot until ~full, then go back
+                local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+                local hpPct = (hum and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth * 100) or 100
+                if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT then
+                    if not Farm.healing and hpPct < (S.retreatHp or 35) then
+                        Farm.healing = true
+                    elseif Farm.healing and hpPct >= 95 then
+                        Farm.healing = false
+                        Farm.arrived = false
+                    end
+                else
+                    Farm.healing = false
+                end
+
+                if Farm.healing then
+                    local hideCf = CFrame.new(FS_DUMBBELL_SPOT)
+                    Farm.status = string.format("Low HP - hiding until healed (%d%%)", math.floor(hpPct))
+                    if (root.Position - hideCf.Position).Magnitude > ARRIVE_DIST then
+                        Guide.clear()
+                        travelTo(hideCf, 6) -- always the fastest tween, even in Guide mode
+                    end
+                elseif plan.area and not plan.cf then
+                    Farm.status = plan.name .. " not loaded"
+                elseif plan.cf and not isAtSpot(root.Position, plan.cf, plan.zone or (plan.area and plan.area.zone)) then
+                    Farm.arrived = false
+                    Farm.meditating = false
+                    if S.farmMode == "Tween" then
+                        Guide.clear()
+                        Farm.status = "Travelling to " .. plan.name
+                        travelTo(plan.cf, S.farmSpeed)
+                    else
+                        Farm.status = "Follow the arrow to " .. plan.name
+                        Guide.set("farm:" .. plan.id, plan.name, plan.cf, plan.area and plan.area.esp, false)
+                    end
+                else
+                    if not Farm.arrived then
+                        Farm.arrived = true
+                        Guide.clear()
+                    end
+                    Farm.status = plan.label
+                    if plan.weight and not plan.tool and Farm.weightSent ~= plan.id then
+                        fire(plan.weight[1], plan.weight[2])
+                        Farm.weightSent = plan.id
+                    end
+                    if S.farmTrain and plan.tool then
+                        local tool, justEquipped = equipTool(plan.tool)
+                        if tool then
+                            if justEquipped then
+                                Farm.meditating = false
+                                Farm.weightSent = nil
+                            end
+                            if plan.weight and Farm.weightSent ~= plan.id then
+                                task.wait(0.3)
+                                fire(plan.weight[1], plan.weight[2])
+                                Farm.weightSent = plan.id
+                            end
+                            if plan.once then
+                                if not Farm.meditating then
+                                    tool:Activate()
+                                    Farm.meditating = true
+                                end
+                            elseif plan.click then
+                                tool:Activate()
+                                waitTime = 0.1
+                            end
+                        else
+                            Farm.status = plan.label .. " (no " .. plan.tool .. " tool)"
+                        end
+                    end
+                end
+            end
+        else
+            Farm.status = "Off"
+        end
+        task.wait(waitTime)
+    end
+end)
+
+end)() end
+
+do (function() -- (scoped: keeps these helpers out of the top-level local limit)
+-- Spot mode targets: the nearest NPC, plus the nearest one on the OTHER side of
+-- you (e.g. the t8 spot sits between area 7 and area 8 groups).
+local function spotTargets(fromPos)
+    local list = {}
+    for _, m in ipairs(MonstersFolder:GetChildren()) do
+        if m:IsA("Model") then
+            local alive, r = npcAlive(m)
+            if alive then
+                local d = (r.Position - fromPos).Magnitude
+                if d <= FIREBALL_RANGE then table.insert(list, { m = m, r = r, d = d }) end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.d < b.d end)
+    local picked = {}
+    if list[1] then
+        table.insert(picked, list[1])
+        local flat = Vector3.new(1, 0, 1)
+        local dir1 = ((list[1].r.Position - fromPos) * flat)
+        dir1 = dir1.Magnitude > 0 and dir1.Unit or Vector3.zero
+        for i = 2, #list do
+            local dir = ((list[i].r.Position - fromPos) * flat)
+            if dir.Magnitude > 0 and dir.Unit:Dot(dir1) < 0.3 then
+                table.insert(picked, list[i])
+                break
+            end
+        end
+    end
+    return picked
+end
+
+-- Holds you still WITHOUT anchoring. An anchored root stops sending its position to
+-- the server, so the server thought you were somewhere else and fireballs spawned there.
+local function setHold(root, on)
+    if not root then return end
+    local bv = root:FindFirstChild("SPTSHold")
+    if on and not bv then
+        bv = Instance.new("BodyVelocity")
+        bv.Name = "SPTSHold"
+        bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+        bv.P = 1e5
+        bv.Velocity = Vector3.zero
+        bv.Parent = root
+    elseif not on and bv then
+        bv:Destroy()
+    end
+end
+
+-- Fire the enabled skills at a target position (same commands the game's own keys send)
+local punchRight = true
+local function attackAt(pos)
+    if S.keyR then fire("Skill_SpherePunch", pos) end
+    if S.skBullet then fire("Skill_BulletPunch", punchRight and "Right" or "Left", pos) end
+    punchRight = not punchRight
+    if S.keyC or S.keyF or S.skPunch then pressKeys() end
+end
+
+-- NPC autofarm
+task.spawn(function()
+    local anchoredBySpot = false
+    while not S.Unloaded do
+        local area = S.npcArea
+        local root = getRoot()
+        if area and root and not S.questBusy then
+            keepInvisible()
+            if S.npcMode == "Melee" then
+                Noclip.set("npcSpot", false)
+                if anchoredBySpot then setHold(root, false); anchoredBySpot = false end
+                local target = nearestNpc(root.Position, math.huge, area)
+                if target then
+                    Noclip.set("npcIdle", false)
+                    npcStatusLbl:Set("Melee: " .. target.Name)
+                    local _, troot = npcAlive(target)
+                    repeat
+                        root = getRoot()
+                        if root and troot and troot.Parent then
+                            root.Anchored = false
+                            local np = troot.Position
+                            local stand = np + Vector3.new(2, 0, 0)
+                            root.CFrame = CFrame.lookAt(stand, Vector3.new(np.X, stand.Y, np.Z))
+                            attackAt(np)
+                            keepInvisible()
+                        end
+                        task.wait(0.05)
+                    until not npcAlive(target) or S.npcArea ~= area or S.npcMode ~= "Melee" or S.Unloaded
+                else
+                    -- NPCs only spawn while a player is near their area, so go there first
+                    local spot = NPC_SPOTS[area]
+                    if spot and (root.Position - spot).Magnitude > 80 then
+                        npcStatusLbl:Set("Going to area " .. area .. " so its NPCs spawn")
+                        travelTo(CFrame.new(spot), S.farmSpeed)
+                    else
+                        npcStatusLbl:Set("Waiting for area " .. area .. " to respawn")
+                    end
+                    Noclip.set("npcIdle", true)
+                    -- hold still while waiting (noclip alone would let you fall through the floor)
+                    root = getRoot()
+                    if root then
+                        setHold(root, true)
+                        anchoredBySpot = true
+                    end
+                end
+            else
+                Noclip.set("npcIdle", false)
+                local spot = NPC_SPOTS[area]
+                if spot then
+                    Noclip.set("npcSpot", true)
+                    if (root.Position - spot).Magnitude > 4 then root.CFrame = CFrame.new(spot) end
+                    root.Anchored = false
+                    root.AssemblyLinearVelocity = Vector3.zero
+                    setHold(root, true)
+                    anchoredBySpot = true
+                    local targets = spotTargets(spot)
+                    if #targets > 0 then
+                        local names = {}
+                        for _, t in ipairs(targets) do
+                            local tp = t.r.Position
+                            root.CFrame = CFrame.lookAt(spot, Vector3.new(tp.X, spot.Y, tp.Z))
+                            attackAt(tp)
+                            table.insert(names, string.format("%s %dm", t.m.Name, math.floor(t.d)))
+                        end
+                        npcStatusLbl:Set("Fireball: " .. table.concat(names, ", "))
+                    else
+                        npcStatusLbl:Set("No NPC within " .. FIREBALL_RANGE .. " studs")
+                    end
+                end
+            end
+        else
+            if Noclip.reasons.npcIdle or Noclip.reasons.npcSpot then
+                Noclip.set("npcIdle", false)
+                Noclip.set("npcSpot", false)
+            end
+            if anchoredBySpot then
+                setHold(root, false)
+                anchoredBySpot = false
+            end
+            npcStatusLbl:Set("Not farming")
+        end
+        task.wait(0.1)
+    end
+end)
+
+end)() end
+
+do (function() -- (scoped: keeps these helpers out of the top-level local limit)
+-- Auto quests
+------------------------------------------------------------------------
+local SATH_POS = V3(487, 250, 895)
+
+local function questFrames(frameName)
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local qf = sg and sg:FindFirstChild(frameName)
+    local list = {}
+    if not qf then return list end
+    -- some quest frames (weekly) keep a second set of pages inside a "GUI" folder
+    for _, holder in ipairs({ qf, qf:FindFirstChild("GUI") }) do
+        for _, f in ipairs(holder:GetChildren()) do
+            if string.match(f.Name, "^MaxFrame%d+$") then table.insert(list, f) end
+        end
+    end
+    return list
+end
+
+-- "1B / 1B" -> true when done. Returns nil if the frame has no readable progress.
+local function questDone(frame)
+    local prog = frame:FindFirstChild("ProgTxt")
+    if not (prog and prog:IsA("TextLabel")) then return nil end
+    local a, b = string.match(prog.Text, "^(.-)/(.*)$")
+    local cur, max = parseStat(a), parseStat(b)
+    if not cur or not max then return nil end
+    return cur >= max
+end
+
+-- Presses a GUI button from code, without the window needing focus or the button being on screen.
+-- Firing the game's own click handler can drop the calling thread's permissions (that caused the
+-- "lacking capability Plugin" error when the script next touched its own UI), so every click runs
+-- in a throwaway thread and our identity is restored afterwards.
+local getIdentity = getthreadidentity or get_thread_identity or (syn and syn.get_thread_identity)
+local setIdentity = setthreadidentity or set_thread_identity or (syn and syn.set_thread_identity)
+local myIdentity = getIdentity and select(2, pcall(getIdentity)) or nil
+local function restoreIdentity()
+    if setIdentity and type(myIdentity) == "number" then pcall(setIdentity, myIdentity) end
+end
+
+local function clickButton(btn)
+    local fired = false
+    task.spawn(function()
+        for _, sigName in ipairs({ "MouseButton1Click", "Activated", "MouseButton1Down", "MouseButton1Up" }) do
+            local ok, sig = pcall(function() return btn[sigName] end)
+            if ok and sig then
+                if type(getconnections) == "function" then
+                    local conns = {}
+                    pcall(function() conns = getconnections(sig) end)
+                    for _, conn in ipairs(conns) do
+                        fired = true
+                        pcall(function()
+                            if conn.Fire then conn:Fire() elseif conn.Function then conn.Function() end
+                        end)
+                    end
+                elseif type(firesignal) == "function" then
+                    fired = true
+                    pcall(firesignal, sig)
+                end
+            end
+            if fired then break end
+        end
+    end)
+    restoreIdentity()
+    return fired
+end
+
+UI.clickButton = clickButton
+
+-- Ready when ProgTxt says "x / y" with x >= y, or when the quest's bar turns the "claimable" green.
+local READY_GREEN = Color3.fromRGB(194, 255, 123)
+local function isReadyGreen(obj)
+    if not obj:IsA("GuiObject") then return false end
+    local c = obj.BackgroundColor3
+    return math.abs(c.R - READY_GREEN.R) < 0.02 and math.abs(c.G - READY_GREEN.G) < 0.02
+        and math.abs(c.B - READY_GREEN.B) < 0.02
+end
+local function questReady(frame)
+    if questDone(frame) then return true end
+    if isReadyGreen(frame) then return true end
+    for _, child in ipairs(frame:GetChildren()) do
+        if isReadyGreen(child) then return true end
+    end
+    return false
+end
+
+-- Snapshot of everything visible about a quest page, so we can tell whether a click did anything
+local function questState(frame)
+    local parts = {}
+    for _, n in ipairs({ "QuestTxt", "ProgTxt", "RewardTxt" }) do
+        local o = frame:FindFirstChild(n)
+        table.insert(parts, o and o:IsA("TextLabel") and o.Text or "")
+    end
+    local btn = frame:FindFirstChild("ClaimBtn")
+    if btn and btn:IsA("GuiObject") then
+        table.insert(parts, tostring(btn.Visible))
+        table.insert(parts, btn:IsA("TextButton") and btn.Text or "")
+        table.insert(parts, tostring(btn.BackgroundColor3))
+    end
+    table.insert(parts, tostring(frame.Visible))
+    for _, child in ipairs(frame:GetChildren()) do
+        if child:IsA("GuiObject") then table.insert(parts, tostring(child.BackgroundColor3)) end
+    end
+    return table.concat(parts, "|")
+end
+
+-- A page we already clicked is skipped until its state changes (claimed, new quest, daily reset...)
+local skipState = {}
+local function claimListQuests(frameName, label)
+    local tried = {}
+    for _, f in ipairs(questFrames(frameName)) do
+        local btn = f:FindFirstChild("ClaimBtn")
+        local key = frameName .. f.Name
+        local state = questState(f)
+        if btn and btn:IsA("GuiObject") and btn.Visible and skipState[key] ~= state and questReady(f) then
+            if clickButton(btn) then
+                table.insert(tried, { f = f, key = key, before = state })
+            end
+        end
+    end
+    if #tried == 0 then return end
+    task.wait(1.5) -- give the server time to answer
+    local claimed = 0
+    for _, t in ipairs(tried) do
+        local after = questState(t.f)
+        if after ~= t.before then claimed = claimed + 1 end
+        -- either way, don't click this page again until it changes
+        skipState[t.key] = after
+    end
+    if claimed > 0 then
+        UI.notify(string.format("Claimed %d %s quest%s", claimed, label, claimed == 1 and "" or "s"))
+    end
+end
+
+------------------------------------------------------------------------
+-- Collection / Index rewards and selling duplicates
+------------------------------------------------------------------------
+local function menu(name)
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local mf = sg and sg:FindFirstChild("MenuFrame")
+    return mf and mf:FindFirstChild(name)
+end
+
+-- click a button once per "look" of it, so the same unclaimable button isn't spammed
+local clickedState = {}
+local function clickOnce(key, btn, extra)
+    local st = tostring(btn.Visible) .. "|" .. (btn:IsA("TextButton") and btn.Text or "") .. "|"
+        .. tostring(btn.BackgroundColor3) .. "|" .. tostring(extra or "")
+    if clickedState[key] == st then return false end
+    clickedState[key] = st
+    return clickButton(btn)
+end
+
+local function claimCollection()
+    local sf = menu("CollectionFrame")
+    sf = sf and sf:FindFirstChild("Container_SF")
+    if not sf then return end
+    local n = 0
+    for _, sect in ipairs({ "Aura_Frame", "Armor_Frame", "Wing_Frame" }) do
+        local cont = sf:FindFirstChild(sect) and sf[sect]:FindFirstChild("Container")
+        for _, e in ipairs(cont and cont:GetChildren() or {}) do
+            local btn = e:FindFirstChild("ClaimBtn")
+            -- the Claim button only appears on items whose reward is ready
+            if btn and btn:IsA("GuiButton") and btn.Visible and clickOnce("col:" .. sect .. e.Name, btn) then
+                n = n + 1
+            end
+        end
+    end
+    if n > 0 then UI.notify("Claimed " .. n .. " collection reward" .. (n == 1 and "" or "s")) end
+end
+
+local function claimIndex()
+    local sf = menu("IndexFrame")
+    sf = sf and sf:FindFirstChild("Container_SF")
+    if not sf then return end
+    local n = 0
+    for _, e in ipairs(sf:GetChildren()) do
+        local rf = e:FindFirstChild("Reward_Frame")
+        local btn = rf and rf:FindFirstChild("ClaimBtn")
+        local header = e:FindFirstChild("Header_Txt")
+        -- "Unknown" = NPC not discovered yet, nothing to claim
+        local known = header and header:IsA("TextLabel") and header.Text ~= "Unknown"
+        if btn and btn:IsA("GuiButton") and btn.Visible and known
+            and clickOnce("idx:" .. e.Name, btn, rf:FindFirstChild("Reward_Txt") and rf.Reward_Txt.Text) then
+            n = n + 1
+        end
+    end
+    if n > 0 then UI.notify("Tried claiming " .. n .. " NPC index reward" .. (n == 1 and "" or "s")) end
+end
+
+local lastSath = 0
+local function claimMainQuest()
+    local frames = questFrames("MainQuestFrame")
+    if #frames == 0 then return end
+    -- The frame keeps old/unused pages (e.g. a hidden "0 / 100"), so: a page counts as finished when
+    -- its "Done" tag shows or its progress is full; pages still at 0 are treated as leftovers and ignored.
+    local any = false
+    for _, f in ipairs(frames) do
+        local tag = f:FindFirstChild("ClaimBtn")
+        local tagDone = tag and tag:IsA("GuiObject") and tag.Visible and tag:IsA("TextLabel") and tag.Text == "Done"
+        local prog = f:FindFirstChild("ProgTxt")
+        local a = prog and string.match(prog.Text, "^(.-)/")
+        local cur = a and parseStat(a)
+        if tagDone or questDone(f) then
+            any = true
+        elseif cur and cur > 0 then
+            return -- a real task is still in progress
+        end
+    end
+    if not any or os.clock() - lastSath < 20 then return end
+    lastSath = os.clock()
+
+    local root = getRoot()
+    if not root then return end
+    S.questBusy = true
+    questStatusLbl:Set("Quests: handing in to Sath...")
+    while travelling do task.wait(0.1) end
+    local back = root.CFrame
+    Guide.clear()
+    travelTo(CFrame.new(SATH_POS), S.farmSpeed)
+    task.wait(0.5)
+    fire("QuestTalkStart")
+    task.wait(0.6)
+    fire("QuestTalkEnd", "Sath")
+    task.wait(0.8)
+    -- go back to where you were (the autofarms would also take you back on their own)
+    if not S.farmOn and not S.npcArea then travelTo(back, S.farmSpeed) end
+    S.questBusy = false
+    UI.notify("Main quest handed in")
+end
+
+task.spawn(function()
+    while not S.Unloaded do
+        local ok, err = pcall(function()
+            if S.questDaily then claimListQuests("DailyQuestFrame", "daily") end
+            if S.questWeekly then claimListQuests("WeeklyQuestFrame", "weekly") end
+            if S.questMain then claimMainQuest() end
+            if S.claimCollection then claimCollection() end
+            if S.claimIndex then claimIndex() end
+        end)
+        restoreIdentity()
+        S.questBusy = false
+        if not ok then
+            UI.log("[quests] error: " .. tostring(err))
+            pcall(function() questStatusLbl:Set("Quests: error - " .. tostring(err)) end)
+        end
+        if ok and not S.questBusy then
+            local canClick = type(getconnections) == "function" or type(firesignal) == "function"
+            questStatusLbl:Set(canClick and "Quests: watching" or "Quests: executor can't click buttons")
+        end
+        task.wait(3)
+    end
+end)
+
+end)() end
+
+do (function() -- (scoped) shard goal, pack opening, presence hunt
+    local lastOpen = 0
+    local lastBuy = 0
+    task.spawn(function()
+        while not S.Unloaded do
+            local ok, err = pcall(function()
+                -- the game fills in pack lists over time, so rescan every 10s
+                if #Packs.names == 0 or os.clock() - (Packs.lastScan or 0) > 10 then
+                    Packs.lastScan = os.clock()
+                    Packs.scan()
+                end
+                local shards = Packs.shards()
+                shardStatusLbl:Set("Shards: <b>" .. formatNum(shards) .. "</b>"
+                    .. (S.shardGoal ~= "Off" and ("  /  goal " .. S.shardGoal) or ""))
+
+                -- 1) shard goal: stop farming NPCs once reached
+                local goal = S.shardGoal ~= "Off" and parseStat(S.shardGoal) or nil
+                if goal and shards and shards >= goal and S.npcArea then
+                    setNpcArea(nil)
+                    UI.notify("Shard goal reached (" .. formatNum(shards) .. ") - NPC farm stopped")
+                end
+
+                local keep = (S.keepShards and S.keepShards ~= "" and S.keepShards ~= "Off") and parseStat(S.keepShards) or 0
+                local amount = S.openAmount or 1
+
+                -- 2) presence hunt (overrides the pack choice)
+                local want = S.presenceGoal
+                local huntPack = nil
+                if want ~= "Off" then
+                    local name = string.gsub(want, " %(shop%)$", "")
+                    local pack = Packs.presenceToPack[name]
+                    local shop = Packs.shop[name]
+                    if Packs.owns(name) then
+                        presenceInfoLbl:Set(name .. " owned!")
+                        if S.hunt then
+                            S.hunt = false
+                            if Flags.hunt then Flags.hunt:Set(false) end
+                            UI.notify("You got " .. name .. "! Hunt stopped")
+                        end
+                    elseif pack then
+                        local chance = "?"
+                        for _, pr in ipairs(pack.presences) do
+                            if pr.name == name then chance = pr.chance end
+                        end
+                        presenceInfoLbl:Set(string.format("Pack %d  |  %s each  |  %s chance", pack.id, formatNum(pack.cost), chance))
+                        if S.hunt then huntPack = pack end
+                    elseif shop then
+                        presenceInfoLbl:Set(string.format("Shop  |  %s shards", formatNum(shop.price)))
+                        if S.hunt and shop.price and shards and shards - keep >= shop.price and os.clock() - lastBuy > 5 then
+                            lastBuy = os.clock()
+                            if UI.clickButton then UI.clickButton(shop.button) end
+                            UI.notify("Trying to buy " .. name .. " from the shop")
+                        end
+                    else
+                        presenceInfoLbl:Set("Can't find " .. name .. " - try Rescan")
+                    end
+                else
+                    presenceInfoLbl:Set("")
+                end
+
+                -- 3) open packs: the hunted presence's pack, or the chosen pack
+                local pack = huntPack or (S.autoOpen and Packs.list[S.openPack]) or nil
+                local info = Packs.list[S.openPack]
+                packInfoLbl:Set(info and string.format("Pack %d costs %s (x%d = %s)", info.id, formatNum(info.cost), amount,
+                    formatNum((info.cost or 0) * amount)) or "")
+                if pack and pack.cost and shards and shards - keep >= pack.cost * amount
+                    and os.clock() - lastOpen > (amount == 1 and 0.6 or 1.5) then
+                    lastOpen = os.clock()
+                    Packs.open(pack.id, amount)
+                end
+            end)
+            if not ok then
+                UI.log("[shards] error: " .. tostring(err))
+                pcall(function() presenceInfoLbl:Set("Error: " .. tostring(err)) end)
+            end
+            task.wait(0.3)
+        end
+    end)
+end)() end
+
+-- UI refresh (stats, locks, status)
+task.spawn(function()
+    local NAMES = { FS = "Fist Strength", BT = "Body Toughness", PP = "Psychic Power" }
+    local lastThumbRetry = 0
+    while not S.Unloaded do
+        -- previews for areas that weren't loaded yet (far away / streamed out): retry every 5s
+        local myRoot = getRoot()
+        for plr, h in pairs(playerCards) do
+            local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+            if r and myRoot then
+                h:SetSub(string.format("@%s  |  %d studs away", plr.Name, math.floor((r.Position - myRoot.Position).Magnitude)))
+            else
+                h:SetSub("@" .. plr.Name .. "  |  not loaded")
+            end
+        end
+        if os.clock() - lastThumbRetry > 5 then
+            lastThumbRetry = os.clock()
+            pcall(refreshRequirements)
+            for plr, h in pairs(playerCards) do
+                if not h.loaded and plr.Character then h:SetThumb(plr.Character, true) end
+            end
+            for _, cat in ipairs(TRAINING) do
+                for _, area in ipairs(cat.areas) do
+                    if area.thumb and area.handle and not area.handle.loaded then
+                        area.handle:SetThumb(area.thumb)
+                    end
+                end
+            end
+        end
+        local stats = {}
+        for key, lbl in pairs(statLabels) do
+            stats[key] = readStat(key)
+            lbl:Set(key .. " " .. formatFull(stats[key]))
+        end
+        local total = 0
+        for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do total = total + (stats[k] or 0) end
+        tpChip:Set("TP " .. formatFull(total))
+        for n, h in pairs(npcButtons) do
+            local name, rec = npcAreaInfo(n)
+            if name then
+                if h.card.titleLabel.Text ~= name then h.card.titleLabel.Text = name end
+                h:SetSub(string.format("Area %d  |  rec. %s TP%s", n, formatNum(rec),
+                    n == 8 and "  (+ area 7)" or ""), rec and total >= rec and THEME.good or THEME.bad)
+            end
+        end
+        for _, cat in ipairs(TRAINING) do
+            local v = stats[cat.key]
+            for _, area in ipairs(cat.areas) do
+                if area.handle and area.req then
+                    local unlocked = v and v >= area.req
+                    area.handle:SetSub((area.mult and (area.mult .. "  ") or "") .. (area.req > 0 and ("needs " .. formatNum(area.req)) or "no requirement"),
+                        unlocked and THEME.good or THEME.bad)
+                end
+            end
+        end
+        if ppHandle then
+            local v = stats.PP
+            local best = v and bestArea("PP", v)
+            local nxt = v and nextArea("PP", v)
+            ppHandle:SetSub(best and ("Best for you: " .. best.name .. (nxt and ("\nNext at " .. formatNum(nxt.req)) or ""))
+                or "Needs 1M PP", best and THEME.good or THEME.bad)
+        end
+        if diedWeightLbl then
+            local w, c, d = bestWeight(), bestChain(stats.BT), bestDumbbell(stats.FS)
+            diedWeightLbl:Set(string.format("Weight %s  |  Chain %s  |  Dumbbell %s",
+                w and tostring(w) or "-", c and tostring(c) or "-", d and tostring(d) or "-"))
+        end
+        local fkey = STAT_KEY_BY_NAME[S.farmStat]
+        local nxt = stats[fkey] and nextArea(fkey, stats[fkey])
+        farmNextLbl:Set(nxt and string.format("Next: %s at %s", nxt.name, formatNum(nxt.req)) or "")
+        farmStatusLbl:Set("Status: " .. Farm.status)
+        if Farm.status ~= Farm.lastLogged then
+            Farm.lastLogged = Farm.status
+            UI.log("[farm] " .. Farm.status)
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- Character binding
+if player.Character then task.spawn(bindCharacter, player.Character) end
+track(player.CharacterAdded:Connect(bindCharacter))
+
+-- Passive JF / MS / fireball spam
+while not S.Unloaded do
+    if S.jp then fire("Add_JF_Request") end
+    if S.ws then fire("Add_MS_Request") end
+    if S.rspam then
+        local mouse = player:GetMouse()
+        mouse.TargetFilter = player.Character
+        fire("Skill_SpherePunch", mouse.Hit.Position)
+    end
+    task.wait(0.01)
+end
