@@ -69,7 +69,7 @@ local S = {
     farmOn = false, farmStat = "Fist Strength", farmMode = "Tween", farmSpeed = 6, farmTrain = true,
     -- npc
     npcArea = nil, npcMode = "Melee", keyC = false, keyR = true, keyF = false, rspam = false, stayInvis = true,
-    useDumbbell = true, useChains = true, retreatHp = 35, btMode = "Stay alive", deathFactor = 4,
+    useDumbbell = true, useChains = true, retreatHp = 35, deathFactor = 1,
     antiAfk = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true,
     questMain = false, questDaily = false, questWeekly = false, questBusy = false,
     shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
@@ -1962,13 +1962,15 @@ do (function()
         color = THEME.sub, size = 11 })
 
     local c4b = Card(secFarm, "Body Toughness")
-    Cycle(c4b, { title = "Mode", values = { "Stay alive", "Death train" }, default = "Stay alive", flag = "btMode",
-        callback = function(v) S.btMode = v end })
-    Slider(c4b, { title = "Death train: pool up to", min = 1, max = 5, step = 0.5, default = 4, flag = "deathFactor",
-        format = function(v) return string.format("%.1fx req", v) end,
+    -- one control: 1x = stay alive, anything above = death train with pools up to that many
+    -- times your BT
+    Slider(c4b, { title = "Death train", min = 1, max = 5, step = 0.5, default = 1, flag = "deathFactor",
+        format = function(v) return v <= 1 and "off" or string.format("up to %.1fx", v) end,
         callback = function(v) S.deathFactor = v end })
-    Label(c4b, { text = "Stay alive: best pool you meet, hides when low HP.\nDeath train: pools up to Nx above your BT, keeps\ndying (no hiding). Chains still need the full req.",
+    Label(c4b, { text = "Off: best pool you meet, hides when low HP.\nOn: pools up to that many times your BT,\nkeeps dying (no hiding). Chains still need full req.",
         color = THEME.sub, size = 10, wrap = true, height = 44 })
+    Label(c4b, { text = "To death train with chains owned, turn\noff Use Chains on the card before.", color = THEME.sub,
+        size = 10, wrap = true })
 
     local c5 = Card(secFarm, "Auto Quests")
     Toggle(c5, { title = "Claim Main Quest (Sath)", flag = "questMain", callback = function(v) S.questMain = v end })
@@ -2980,8 +2982,8 @@ local function farmPlan(key, value)
     -- Death training (no chain): a pool can be used well below its requirement, you just keep
     -- dying and respawning. Chains always need the full requirement, so this only affects pools.
     local margin = 1
-    if (key == "BT" or key == "FSBT") and S.btMode == "Death train" then
-        margin = 1 / (S.deathFactor or 4)
+    if (key == "BT" or key == "FSBT") and (S.deathFactor or 1) > 1 then
+        margin = 1 / S.deathFactor
     end
     if key == "FS" and S.useDumbbell and hasTool("Fist Training2") then
         local tier
@@ -3051,7 +3053,7 @@ task.spawn(function()
                 -- BT pools hurt: below the HP threshold hide at the dumbbell spot until ~full, then go back
                 local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
                 local hpPct = (hum and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth * 100) or 100
-                if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and S.btMode ~= "Death train" then
+                if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and (S.deathFactor or 1) <= 1 then
                     if not Farm.healing and hpPct < (S.retreatHp or 35) then
                         Farm.healing = true
                     elseif Farm.healing and hpPct >= 95 then
