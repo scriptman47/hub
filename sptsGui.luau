@@ -1459,6 +1459,7 @@ local avatar = create("ImageButton", {
     Parent = infoLeft,
 }, { corner(13), stroke(THEME.accent, 0.3, 1) })
 Live.infoAvatar = avatar
+Live.infoBar = infoBar
 task.spawn(function()
     local ok, img = pcall(function()
         return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
@@ -2755,6 +2756,11 @@ local function bindCharacter(character)
         Live.lastKiller = killer -- best guess; replaced by the game's own answer below
         Live.deathTime = os.clock()
         Live.killCounted = false
+        local diedAt, guess = os.clock(), killer
+        task.delay(3, function()
+            local k = (Live.findKiller and Live.findKiller(diedAt)) or guess
+            if Live.onDeath then pcall(Live.onDeath, k ~= nil) end
+        end)
     end)
     task.spawn(function()
         while humanoid.Parent and humanoid.Health > 0 and not S.Unloaded do
@@ -4102,7 +4108,7 @@ local secStats = Section("Stats")
 do (function()
     local KEYS = { "FS", "BT", "PP", "MS", "JF" }
     local FILE = "SPTSGui/stats_" .. player.UserId .. ".json"
-    local function blank() return { time = 0, ticks = 0, tokens = 0, gains = {}, timeIn = {} } end
+    local function blank() return { time = 0, ticks = 0, tokens = 0, gains = {}, timeIn = {}, deathsPlayer = 0, deathsTraining = 0 } end
     local session = blank()
     local saved = { total = blank(), hours = {} }
     pcall(function()
@@ -4132,6 +4138,8 @@ do (function()
         end
     end
     Live.statsTotal = function() return saved.total end
+    -- called a few seconds after each death, once it's known whether a player did it
+    Live.onDeath = function(byPlayer) add(byPlayer and "deathsPlayer" or "deathsTraining", nil, 1) end
     Live.onGain = function(key, delta)
         add("ticks", nil, 1)
         add("gains", key, delta)
@@ -4156,6 +4164,8 @@ do (function()
         for h, b in pairs(saved.hours) do
             if now - (tonumber(h) or 0) < 24 then
                 out.time, out.ticks, out.tokens = out.time + (b.time or 0), out.ticks + (b.ticks or 0), out.tokens + (b.tokens or 0)
+                out.deathsPlayer = out.deathsPlayer + (b.deathsPlayer or 0)
+                out.deathsTraining = out.deathsTraining + (b.deathsTraining or 0)
                 for k, v in pairs(b.gains or {}) do out.gains[k] = (out.gains[k] or 0) + v end
                 for k, v in pairs(b.timeIn or {}) do out.timeIn[k] = (out.timeIn[k] or 0) + v end
             end
@@ -4168,42 +4178,70 @@ do (function()
         TP = Color3.fromRGB(255, 255, 255), FS = Color3.fromRGB(255, 35, 35), BT = Color3.fromRGB(255, 92, 60),
         PP = Color3.fromRGB(70, 150, 255), MS = Color3.fromRGB(70, 220, 110), JF = Color3.fromRGB(255, 215, 40),
     }
-    -- one panel per card: a row per line, name on the left, value on the right
-    local function grid(card, names)
+    -- Card layout, matching the stats bar: three small tiles on top (time / ticks / tokens),
+    -- then a chip per stat in that stat's colour. Stats with nothing gained are dimmed.
+    local function panel(card, tileNames)
         local f = itemBase(card, 143)
-        f.AutoButtonColor = false
         f.BackgroundTransparency = 1
-        local rows = {}
-        local h = math.floor(143 / #names)
-        for i, name in ipairs(names) do
-            local y = (i - 1) * h
-            local col = STAT_COLOURS[name] or THEME.text
-            -- a soft band on every other row so the eye can follow a line across
-            local band = create("Frame", {
-                Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, h), BorderSizePixel = 0,
-                BackgroundColor3 = THEME.item, BackgroundTransparency = i % 2 == 1 and 0.15 or 0.55, Parent = f,
-            }, { corner(5) })
-            text(band, {
-                Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0.4, -10, 1, 0), TextSize = 12,
-                Font = Enum.Font.GothamMedium, TextColor3 = col, Text = name,
-            })
-            rows[name] = text(band, {
-                Position = UDim2.new(0.4, 0, 0, 0), Size = UDim2.new(0.6, -10, 1, 0), TextSize = 13,
-                Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right,
-                TextColor3 = THEME.text, Text = "-",
-            })
+        local g = { tiles = {}, chips = {} }
+        local tw3 = 1 / #tileNames
+        for i, name in ipairs(tileNames) do
+            local tile = create("Frame", {
+                Position = UDim2.new(tw3 * (i - 1), i > 1 and 3 or 0, 0, 0), Size = UDim2.new(tw3, -4, 0, 42),
+                BackgroundColor3 = THEME.item, BackgroundTransparency = 0.1, Parent = f,
+            }, { corner(8) })
+            text(tile, { Position = UDim2.fromOffset(8, 4), Size = UDim2.new(1, -12, 0, 12), TextSize = 10,
+                TextColor3 = THEME.sub, Text = name })
+            g.tiles[name] = text(tile, { Position = UDim2.fromOffset(8, 18), Size = UDim2.new(1, -12, 0, 20),
+                TextSize = 14, Font = Enum.Font.GothamBold, Text = "-", TextTruncate = Enum.TextTruncate.AtEnd })
         end
-        return rows
+        local chipArea = create("Frame", {
+            Position = UDim2.fromOffset(0, 48), Size = UDim2.new(1, 0, 1, -64), BackgroundTransparency = 1, Parent = f,
+        }, { create("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 22), CellPadding = UDim2.fromOffset(6, 4),
+            SortOrder = Enum.SortOrder.LayoutOrder }) })
+        for i, k in ipairs(KEYS) do
+            local col = STAT_COLOURS[k]
+            local chip = create("Frame", { LayoutOrder = i, BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.2,
+                Parent = chipArea }, { corner(13) })
+            local st = stroke(col, 0.35, 1)
+            st.Parent = chip
+            local lbl = text(chip, { Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center,
+                Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = col, Text = k })
+            g.chips[k] = { label = lbl, stroke = st }
+        end
+        g.deaths = text(f, { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 4, 1, 0),
+            Size = UDim2.new(1, -8, 0, 14), TextSize = 10, TextColor3 = THEME.sub, Text = "" })
+        return g
     end
-    local SUM_ROWS = { "Time", "Ticks", "Tokens", "FS", "BT", "PP", "MS", "JF" }
+    local function setChip(g, k, value)
+        local c = g.chips[k]
+        c.label.Text = k .. "  " .. (value or "-")
+        local dim = value == nil
+        c.label.TextTransparency = dim and 0.6 or 0
+        c.stroke.Transparency = dim and 0.8 or 0.35
+    end
+    local SUM_TILES = { "Time", "Ticks", "Tokens" }
     local cS = Card(secStats, "This Session")
-    local gS = grid(cS, SUM_ROWS)
+    local gS = panel(cS, SUM_TILES)
     local c24 = Card(secStats, "Past 24 Hours")
-    local g24 = grid(c24, SUM_ROWS)
+    local g24 = panel(c24, SUM_TILES)
     local cT = Card(secStats, "All Time")
-    local gT = grid(cT, SUM_ROWS)
+    local gT = panel(cT, SUM_TILES)
+    local function fill(g, t)
+        g.tiles.Time.Text = dur(t.time)
+        g.tiles.Ticks.Text = formatNum(t.ticks)
+        g.tiles.Tokens.Text = "+" .. formatNum(t.tokens)
+        for _, k in ipairs(KEYS) do
+            local v = t.gains[k] or 0
+            setChip(g, k, v > 0 and ("+" .. formatNum(v)) or nil)
+        end
+        local dp, dt2 = t.deathsPlayer or 0, t.deathsTraining or 0
+        g.deaths.Text = string.format("Deaths  %d by players  ·  %d training", dp, dt2)
+        g.deaths.TextTransparency = (dp + dt2) == 0 and 0.6 or 0
+    end
+
     local cAll = Card(secStats, "All Accounts")
-    local gAll = grid(cAll, SUM_ROWS)
+    local gAll = panel(cAll, SUM_TILES)
     -- every account's saved totals (stats_<UserId>.json), re-read every 30s; this account live
     local others, othersAt = blank(), -math.huge
     local function allAccounts()
@@ -4217,9 +4255,9 @@ do (function()
                         local ok, d = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
                         local t = ok and type(d) == "table" and d.total
                         if type(t) == "table" then
-                            others.time = others.time + (tonumber(t.time) or 0)
-                            others.ticks = others.ticks + (tonumber(t.ticks) or 0)
-                            others.tokens = others.tokens + (tonumber(t.tokens) or 0)
+                            for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining" }) do
+                                others[f] = (others[f] or 0) + (tonumber(t[f]) or 0)
+                            end
                             for k, v in pairs(t.gains or {}) do others.gains[k] = (others.gains[k] or 0) + (tonumber(v) or 0) end
                         end
                     end
@@ -4228,21 +4266,14 @@ do (function()
         end
         local out = blank()
         local mine = saved.total
-        out.time, out.ticks, out.tokens = others.time + mine.time, others.ticks + mine.ticks, others.tokens + mine.tokens
+        for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining" }) do
+            out[f] = (others[f] or 0) + (mine[f] or 0)
+        end
         for _, k in ipairs(KEYS) do out.gains[k] = (others.gains[k] or 0) + (mine.gains[k] or 0) end
         return out
     end
     local cA = Card(secStats, "Time Training")
-    local gA = grid(cA, KEYS)
-    local function fill(g, t)
-        g.Time.Text = dur(t.time)
-        g.Ticks.Text = formatNum(t.ticks)
-        g.Tokens.Text = "+" .. formatNum(t.tokens)
-        for _, k in ipairs(KEYS) do
-            local v = t.gains[k] or 0
-            g[k].Text = v > 0 and ("+" .. formatNum(v)) or "-"
-        end
-    end
+    local gA = panel(cA, { "Session", "All time" })
     local lastToken
     local savedAt = os.clock()
     task.spawn(function()
@@ -4269,9 +4300,13 @@ do (function()
                 fill(g24, last24())
                 fill(gT, saved.total)
                 fill(gAll, allAccounts())
+                gA.tiles.Session.Text = dur(session.time)
+                gA.tiles["All time"].Text = dur(saved.total.time)
                 for _, key in ipairs(KEYS) do
-                    gA[key].Text = dur(session.timeIn[key] or 0) .. "  /  " .. dur(saved.total.timeIn[key] or 0)
+                    local a, b2 = session.timeIn[key] or 0, saved.total.timeIn[key] or 0
+                    setChip(gA, key, b2 > 0 and (dur(a) .. " / " .. dur(b2)) or nil)
                 end
+                gA.deaths.Text = "training time: session / all time"
             end
             if os.clock() - savedAt > 30 then
                 savedAt = os.clock()
@@ -4366,16 +4401,18 @@ do (function()
 
     -- Hidden: click your own avatar in the stats bar to see everyone's icons; click one to
     -- show their stats in the bar (no names anywhere). Click your own icon to go back.
+    -- slides out to the right of your avatar, over the stats bar
     local popup = create("Frame", {
-        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -46), Size = UDim2.fromOffset(0, 44),
-        AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.1,
-        Visible = false, ZIndex = 20, Parent = dock,
+        AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 34, 0.5, 0), Size = UDim2.fromOffset(0, 30),
+        BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.05, ClipsDescendants = true,
+        Visible = false, ZIndex = 20, Parent = Live.infoBar,
     }, {
-        corner(12), stroke(THEME.accent, 0.5, 1),
-        create("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }),
+        corner(15), stroke(THEME.accent, 0.5, 1),
+        create("UIPadding", { PaddingLeft = UDim.new(0, 4), PaddingRight = UDim.new(0, 4) }),
         create("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
             VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }),
     })
+    local popupOpen = false
     local function setViewing(entry)
         Live.viewing = entry
         if entry then
@@ -4399,22 +4436,37 @@ do (function()
         end
         for i, e in ipairs(entries) do
             local b = create("ImageButton", {
-                Size = UDim2.fromOffset(34, 34), LayoutOrder = i, BackgroundColor3 = THEME.item, ZIndex = 21,
+                Size = UDim2.fromOffset(0, 0), LayoutOrder = i, BackgroundColor3 = THEME.item, ZIndex = 21,
+                ImageTransparency = 1,
                 Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(e.id) .. "&w=48&h=48", Parent = popup,
-            }, { corner(17), stroke(e.me and THEME.accent or THEME.text, e.me and 0.2 or 0.7, 1) })
+            }, { corner(12), stroke(e.me and THEME.accent or THEME.text, e.me and 0.2 or 0.7, 1) })
+            -- each icon pops in a moment after the one before it
+            task.delay(0.05 * i, function()
+                if b.Parent then tw(b, 0.25, { Size = UDim2.fromOffset(24, 24), ImageTransparency = 0 }) end
+            end)
             b.MouseButton1Click:Connect(function()
                 setViewing(not e.me and e or nil)
-                popup.Visible = false
+                UI.toggleViewer(false)
             end)
         end
         if #entries == 1 then
             UI.notify(token() and "No one else has synced yet" or "Add your GitHub token to see others")
         end
+        return #entries
     end
-    Live.infoAvatar.MouseButton1Click:Connect(function()
-        popup.Visible = not popup.Visible
-        if popup.Visible then fillPopup() end
-    end)
+    function UI.toggleViewer(open)
+        popupOpen = open
+        if open then
+            local n = fillPopup()
+            popup.Visible = true
+            popup.Size = UDim2.fromOffset(0, 30)
+            tw(popup, 0.3, { Size = UDim2.fromOffset(8 + n * 30, 30) })
+        else
+            tw(popup, 0.2, { Size = UDim2.fromOffset(0, 30) })
+            task.delay(0.2, function() if not popupOpen then popup.Visible = false end end)
+        end
+    end
+    Live.infoAvatar.MouseButton1Click:Connect(function() UI.toggleViewer(not popupOpen) end)
 
     task.spawn(function()
         task.wait(20)
