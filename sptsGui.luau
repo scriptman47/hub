@@ -1141,6 +1141,7 @@ local function setThumb(holder, source, forceVisible)
                 glow.Material = Enum.Material.Neon
                 glow.Color, glow.Transparency = f.color, f.transparency or 0.35
                 glow.Size, glow.CFrame = f.size, CFrame.new(f.pos)
+                glow:SetAttribute("Fake", true)
                 glow.Parent = clone
                 local rnd = Random.new(fi * 7919)
                 for _ = 1, f.flames or 0 do
@@ -1152,6 +1153,7 @@ local function setThumb(holder, source, forceVisible)
                     fl.Size = Vector3.new(h * 0.7, h, h * 0.7)
                     fl.Color = f.color:Lerp(f.tip or Color3.new(1, 1, 0.6), rnd:NextNumber(0, 0.8))
                     fl.Transparency = rnd:NextNumber(0.15, 0.45)
+                    fl:SetAttribute("Fake", true)
                     fl.CFrame = CFrame.new(f.pos + Vector3.new(
                         rnd:NextNumber(-f.size.X / 2, f.size.X / 2) * 0.9, f.size.Y / 2 + h / 2 - 0.3,
                         rnd:NextNumber(-f.size.Z / 2, f.size.Z / 2) * 0.9))
@@ -1189,11 +1191,11 @@ local function setThumb(holder, source, forceVisible)
         -- trigger / touch parts are often fully see-through: show them as a ghost so there's something to see
         local allHidden = true
         for _, d in ipairs(clone:GetDescendants()) do
-            if d:IsA("BasePart") and d.Transparency < 0.95 then allHidden = false break end
+            if d:IsA("BasePart") and d.Transparency < 0.95 and not d:GetAttribute("Fake") then allHidden = false break end
         end
         if allHidden then
             for _, d in ipairs(clone:GetDescendants()) do
-                if d:IsA("BasePart") then d.Transparency = 0.4 end
+                if d:IsA("BasePart") and not d:GetAttribute("Fake") then d.Transparency = 0.4 end
             end
         end
         local vp = create("ViewportFrame", {
