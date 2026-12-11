@@ -337,10 +337,12 @@ local TRAINING = {
         { name = "Fire Bath", req = 1e4, mult = "x10", zone = C .. "BodyToughness.FirePart", warn = W .. "BodyToughness.FirePart",
           pos = V3(357, 264, -494),
           esp = { "Map.Training_Decorations.BodyToughness.FireBath", W .. "BodyToughness.FirePart" },
-          thumb = { region = V3(355, 262, -497), size = V3(60, 14, 58),
-                    folders = { "Map.Training_Decorations", "Map.TrainingArea", "Map.WhiteLists.Misc.Floor.PortItems" },
+          thumb = { region = V3(356, 262, -494), size = V3(30, 12, 24),
+                    folders = { "Map.Training_Decorations", "Map.TrainingArea" },
                     fakes = { { pos = V3(356, 261.6, -493), size = V3(21, 0.6, 15), color = Color3.fromRGB(255, 90, 20),
-                                tip = Color3.fromRGB(255, 220, 80), transparency = 0.3, flames = 26 } } } },
+                                tip = Color3.fromRGB(255, 220, 80), transparency = 0.3, flames = 26 },
+                              { pos = V3(356, 260.6, -493), size = V3(28, 0.4, 22), color = Color3.fromRGB(45, 42, 46),
+                                transparency = 0, material = Enum.Material.Slate } } } },
         { name = "Iceberg",   req = 1e5, mult = "x20", zone = C .. "BodyToughness.IcePart", warn = W .. "BodyToughness.IcePart",
           esp = { "Map.Training_Decorations.BodyToughness.IceMountain", C .. "BodyToughness.IcePart" },
           thumb = "Map.Training_Decorations.BodyToughness.IceMountain" },
@@ -354,19 +356,19 @@ local TRAINING = {
           thumb = "Map.Training_Decorations.BodyToughness.Volcano" },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
-          esp = W .. "BodyToughness.GreenFirePart", thumb = { region = V3(-252, 285, 979), size = V3(30, 14, 22),
+          esp = W .. "BodyToughness.GreenFirePart", thumb = { W .. "BodyToughness.GreenFirePart",
                 fakes = { { pos = V3(-250, 284.3, 979), size = V3(19, 0.6, 10), color = Color3.fromRGB(40, 255, 90),
                             tip = Color3.fromRGB(200, 255, 140), transparency = 0.3, flames = 22 } } } },
         { name = "Green Acid",   req = 1e11, mult = "x40,000", zone = C .. "BodyToughness.AcidPart",
           warn = W .. "BodyToughness.AcidPart",
           esp = W .. "BodyToughness.AcidPart", thumb = { W .. "BodyToughness.AcidPart",
                 fakes = { { pos = V3(-279, 283.2, 992), size = V3(29, 0.3, 13), color = Color3.fromRGB(60, 255, 60),
-                            tip = Color3.fromRGB(200, 255, 120), transparency = 0.45, flames = 18 } } } },
+                            tip = Color3.fromRGB(200, 255, 120), transparency = 0.45, flames = 30, bubbles = true, flameSize = 0.45 } } } },
         { name = "Red Acid",     req = 1e13, mult = "x800,000", zone = C .. "BodyToughness.LavaPart2",
           warn = W .. "BodyToughness.LavaPart2",
           esp = W .. "BodyToughness.LavaPart2", thumb = { W .. "BodyToughness.LavaPart2",
                 fakes = { { pos = V3(-279, 283.2, 1007), size = V3(28, 0.3, 13), color = Color3.fromRGB(255, 40, 20),
-                            tip = Color3.fromRGB(255, 190, 60), transparency = 0.45, flames = 18 } } } },
+                            tip = Color3.fromRGB(255, 190, 60), transparency = 0.45, flames = 30, bubbles = true, flameSize = 0.45 } } } },
     } },
     { key = "PP", name = "Psychic Power", areas = {
         { name = "Psychic 1M",    req = 1e6,    pos = V3(-2543, 5487, -538),
@@ -1139,7 +1141,7 @@ local function setThumb(holder, source, forceVisible)
             for fi, f in ipairs(source.fakes) do
                 local glow = Instance.new("Part")
                 glow.Anchored, glow.CanCollide = true, false
-                glow.Material = Enum.Material.Neon
+                glow.Material = f.material or Enum.Material.Neon
                 glow.Color, glow.Transparency = f.color, f.transparency or 0.35
                 glow.Size, glow.CFrame = f.size, CFrame.new(f.pos)
                 glow:SetAttribute("Fake", true)
@@ -1150,13 +1152,15 @@ local function setThumb(holder, source, forceVisible)
                     fl.Anchored, fl.CanCollide = true, false
                     fl.Material = Enum.Material.Neon
                     fl.Shape = Enum.PartType.Ball
-                    local h = rnd:NextNumber(1.2, 3.2)
-                    fl.Size = Vector3.new(h * 0.7, h, h * 0.7)
+                    local sc = f.flameSize or 1
+                    local h = rnd:NextNumber(1.2, 3.2) * sc
+                    fl.Size = f.bubbles and Vector3.new(h, h * 0.55, h) or Vector3.new(h * 0.7, h, h * 0.7)
                     fl.Color = f.color:Lerp(f.tip or Color3.new(1, 1, 0.6), rnd:NextNumber(0, 0.8))
                     fl.Transparency = rnd:NextNumber(0.15, 0.45)
                     fl:SetAttribute("Fake", true)
                     fl.CFrame = CFrame.new(f.pos + Vector3.new(
-                        rnd:NextNumber(-f.size.X / 2, f.size.X / 2) * 0.9, f.size.Y / 2 + h / 2 - 0.3,
+                        rnd:NextNumber(-f.size.X / 2, f.size.X / 2) * 0.9,
+                        f.size.Y / 2 + (f.bubbles and h * 0.15 or h / 2 - 0.3),
                         rnd:NextNumber(-f.size.Z / 2, f.size.Z / 2) * 0.9))
                     fl.Parent = clone
                 end
