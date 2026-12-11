@@ -2051,8 +2051,9 @@ do (function()
     local c4b = Card(secFarm, "Body Toughness")
     -- one control: 1x = stay alive, anything above = death train with pools up to that many
     -- times your BT
-    Slider(c4b, { title = "Death train", min = 1, max = 5, step = 0.5, default = 1, flag = "deathFactor",
-        format = function(v) return v <= 1 and "off" or string.format("up to %.1fx", v) end,
+    -- the game lets you into a pool with 1/20 of its requirement, so 20x is the most it allows
+    Slider(c4b, { title = "Death train", min = 1, max = 20, step = 1, default = 1, flag = "deathFactor",
+        format = function(v) return v <= 1 and "off" or string.format("up to %dx", v) end,
         callback = function(v) S.deathFactor = v end })
     Label(c4b, { text = "Off: best pool you meet, hides when low HP.\nOn: pools up to that many times your BT,\nkeeps dying (no hiding). Chains still need full req.",
         color = THEME.sub, size = 10, wrap = true, height = 44 })
