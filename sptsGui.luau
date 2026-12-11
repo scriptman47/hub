@@ -3000,6 +3000,195 @@ do (function()
         format = function(v) return string.format("%.2f", v) end,
         callback = function(v) UI.spinSpeed = v end })
 
+    -- ===== Skybox =====
+    -- Looks are made from Lighting settings (time of day, atmosphere, colour grading, stars),
+    -- so no image uploads are needed. Add your own image skies to CUSTOM_SKIES below
+    -- (one rbxassetid for all six faces, or a table of six).
+    do (function()
+        local Lighting = game:GetService("Lighting")
+        local RGB3 = Color3.fromRGB
+        local SKIES = {
+            { name = "Clear Day", top = RGB3(70, 140, 255), bottom = RGB3(185, 218, 255), clock = 12.5, sun = true,
+              atmo = { RGB3(199, 220, 255), RGB3(106, 112, 125), 0.25, 0, 0.5 }, tint = RGB3(255, 255, 255), stars = 0 },
+            { name = "Dawn", top = RGB3(110, 150, 225), bottom = RGB3(255, 196, 165), clock = 6.3, sun = true,
+              atmo = { RGB3(255, 205, 180), RGB3(120, 100, 140), 0.32, 0.4, 1.2 }, tint = RGB3(255, 238, 225), stars = 500 },
+            { name = "Sunset", top = RGB3(60, 40, 120), bottom = RGB3(255, 140, 70), clock = 17.8, sun = true,
+              atmo = { RGB3(255, 170, 120), RGB3(110, 60, 90), 0.38, 0.6, 1.6 }, tint = RGB3(255, 222, 196), stars = 800 },
+            { name = "Night", top = RGB3(6, 10, 30), bottom = RGB3(30, 42, 85), clock = 0, moon = true,
+              atmo = { RGB3(40, 52, 95), RGB3(20, 25, 50), 0.35, 0, 1 }, tint = RGB3(190, 202, 255), stars = 5000 },
+            { name = "Neon", top = RGB3(40, 0, 85), bottom = RGB3(0, 200, 255), clock = 21, moon = true,
+              atmo = { RGB3(130, 70, 255), RGB3(0, 160, 255), 0.4, 1, 1 }, tint = RGB3(225, 205, 255), stars = 3000, sat = 0.35 },
+            { name = "Blood Moon", top = RGB3(25, 0, 5), bottom = RGB3(125, 10, 22), clock = 0, moon = true,
+              atmo = { RGB3(150, 20, 30), RGB3(60, 0, 10), 0.45, 0.3, 1 }, tint = RGB3(255, 170, 170), stars = 2000 },
+            { name = "Overcast", top = RGB3(140, 145, 155), bottom = RGB3(192, 196, 202), clock = 13,
+              atmo = { RGB3(200, 200, 205), RGB3(150, 150, 155), 0.5, 0, 2 }, tint = RGB3(235, 238, 242), stars = 0, sat = -0.25 },
+            { name = "Void", top = RGB3(0, 0, 0), bottom = RGB3(16, 0, 26), clock = 0,
+              atmo = { RGB3(20, 0, 32), RGB3(0, 0, 0), 0.6, 0, 0 }, tint = RGB3(210, 190, 255), stars = 0, contrast = 0.15 },
+        }
+        local CUSTOM_SKIES = {
+            -- { name = "My Sky", image = "rbxassetid://000000" },
+            -- { name = "My Sky 2", faces = { Bk = "rbxassetid://..", Dn = "..", Ft = "..", Lf = "..", Rt = "..", Up = ".." } },
+        }
+        for _, c in ipairs(CUSTOM_SKIES) do
+            c.top, c.bottom, c.clock, c.custom = RGB3(60, 60, 70), RGB3(30, 30, 35), 14, true
+            table.insert(SKIES, c)
+        end
+
+        -- remember the game's own lighting so turning it off puts everything back
+        local original = nil
+        local function saveOriginal()
+            if original then return end
+            original = { ClockTime = Lighting.ClockTime, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient,
+                stashed = {} }
+            for _, ch in ipairs(Lighting:GetChildren()) do
+                if ch:IsA("Sky") or ch:IsA("Atmosphere") then
+                    table.insert(original.stashed, ch)
+                    ch.Parent = nil
+                end
+            end
+        end
+        local function clearOurs()
+            for _, n in ipairs({ "SPTSSky", "SPTSAtmo", "SPTSGrade" }) do
+                local o = Lighting:FindFirstChild(n)
+                if o then o:Destroy() end
+            end
+        end
+        local function restore()
+            clearOurs()
+            if not original then return end
+            Lighting.ClockTime = original.ClockTime
+            Lighting.Ambient = original.Ambient
+            Lighting.OutdoorAmbient = original.OutdoorAmbient
+            for _, ch in ipairs(original.stashed) do pcall(function() ch.Parent = Lighting end) end
+            original = nil
+        end
+
+        local function apply(p)
+            saveOriginal()
+            clearOurs()
+            local sky = Instance.new("Sky")
+            sky.Name = "SPTSSky"
+            sky.StarCount = p.stars or 3000
+            sky.CelestialBodiesShown = not p.custom and (p.sun or p.moon) or false
+            local faces = p.faces or (p.image and { Bk = p.image, Dn = p.image, Ft = p.image, Lf = p.image, Rt = p.image, Up = p.image })
+            if faces then
+                for k, v in pairs(faces) do sky["Skybox" .. k] = v end
+            end
+            sky.Parent = Lighting
+            if p.atmo then
+                local a = Instance.new("Atmosphere")
+                a.Name = "SPTSAtmo"
+                a.Color, a.Decay, a.Density, a.Glare, a.Haze = p.atmo[1], p.atmo[2], p.atmo[3], p.atmo[4], p.atmo[5]
+                a.Parent = Lighting
+            end
+            local cc = Instance.new("ColorCorrectionEffect")
+            cc.Name = "SPTSGrade"
+            cc.TintColor = p.tint or Color3.new(1, 1, 1)
+            cc.Saturation = p.sat or 0
+            cc.Contrast = p.contrast or 0
+            cc.Parent = Lighting
+            Lighting.ClockTime = p.clock or 14
+        end
+
+        S.skyOn = false
+        S.skyIndex = 1
+
+        -- the card: a big preview with arrows, like the teleport cards
+        local c = Card(secSettings, "Skybox")
+        local holder = create("Frame", {
+            Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -48), BackgroundColor3 = Color3.new(1, 1, 1),
+            ZIndex = 1, Parent = c.frame,
+        }, { corner(9) })
+        local grad = create("UIGradient", { Rotation = 90, Parent = holder })
+        local orb = create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.72, 0.42), Size = UDim2.fromOffset(34, 34),
+            BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 2, Parent = holder,
+        }, { corner(17) })
+        local starFrame = create("Frame", { Size = UDim2.fromScale(1, 0.7), BackgroundTransparency = 1, ZIndex = 2, Parent = holder })
+        local rng = Random.new(7)
+        for _ = 1, 26 do
+            create("Frame", {
+                Position = UDim2.fromScale(rng:NextNumber(0.04, 0.96), rng:NextNumber(0.05, 0.9)),
+                Size = UDim2.fromOffset(2, 2), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+                ZIndex = 2, Parent = starFrame,
+            })
+        end
+        local img = create("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false,
+            ScaleType = Enum.ScaleType.Crop, ZIndex = 2, Parent = holder }, { corner(9) })
+        for _, lbl in ipairs({ c.headerLabel, c.titleLabel }) do
+            lbl.ZIndex = 3
+            lbl.TextStrokeTransparency = 0.35
+        end
+        c.headerLabel.Position = UDim2.fromOffset(14, 12)
+        c.titleLabel.Position = UDim2.fromOffset(14, 25)
+        c.titleLabel.TextSize = 16
+        local function arrowBtn(txt, xScale, xOff)
+            return create("TextButton", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(xScale, xOff, 0.5, -20), Size = UDim2.fromOffset(28, 40),
+                BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45, Text = txt, Font = Enum.Font.GothamBold,
+                TextSize = 20, TextColor3 = Color3.new(1, 1, 1), ZIndex = 4, Parent = c.frame,
+            }, { corner(8) })
+        end
+        local left, right = arrowBtn("<", 0, 22), arrowBtn(">", 1, -22)
+        local countLbl = text(c.frame, { Position = UDim2.new(0, 12, 1, -36), Size = UDim2.new(1, -110, 0, 28),
+            TextSize = 12, TextColor3 = THEME.sub })
+        local toggleBtn = create("TextButton", {
+            AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -8, 1, -8), Size = UDim2.fromOffset(88, 28),
+            BackgroundColor3 = THEME.accent, Text = "Turn on", Font = Enum.Font.GothamBold, TextSize = 13,
+            TextColor3 = THEME.bg, Parent = c.frame,
+        }, { corner(8) })
+
+        local function refresh()
+            local p = SKIES[S.skyIndex]
+            c.titleLabel.Text = p.name
+            grad.Color = ColorSequence.new(p.top, p.bottom)
+            orb.Visible = (p.sun or p.moon) and true or false
+            orb.BackgroundColor3 = p.sun and RGB3(255, 236, 170) or RGB3(230, 235, 255)
+            orb.Position = p.sun and UDim2.fromScale(0.72, 0.62) or UDim2.fromScale(0.72, 0.38)
+            starFrame.Visible = (p.stars or 0) >= 1000
+            local face = p.image or (p.faces and p.faces.Ft)
+            img.Visible = face ~= nil
+            img.Image = face or ""
+            countLbl.Text = string.format("%d / %d  %s", S.skyIndex, #SKIES, S.skyOn and "|  ON" or "")
+            toggleBtn.Text = S.skyOn and "Turn off" or "Turn on"
+            toggleBtn.BackgroundColor3 = S.skyOn and THEME.bad or THEME.accent
+            if S.skyOn then apply(p) end
+        end
+        local function step(d)
+            S.skyIndex = ((S.skyIndex - 1 + d) % #SKIES) + 1
+            refresh()
+        end
+        left.MouseButton1Click:Connect(function() step(-1) end)
+        right.MouseButton1Click:Connect(function() step(1) end)
+        toggleBtn.MouseButton1Click:Connect(function()
+            S.skyOn = not S.skyOn
+            if not S.skyOn then restore() end
+            refresh()
+        end)
+        table.insert(UI.repaints, refresh)
+        Flags.skyIndex = { Get = function() return S.skyIndex end, Set = function(_, v)
+            S.skyIndex = math.clamp(tonumber(v) or 1, 1, #SKIES)
+            refresh()
+        end }
+        Flags.skyOn = { Get = function() return S.skyOn end, Set = function(_, v)
+            S.skyOn = v == true
+            if not S.skyOn then restore() end
+            refresh()
+        end }
+        refresh()
+        -- the game may run its own day/night cycle: keep our time of day while it's on
+        task.spawn(function()
+            while not S.Unloaded do
+                task.wait(1)
+                local p = SKIES[S.skyIndex]
+                if S.skyOn and p and math.abs(Lighting.ClockTime - (p.clock or 14)) > 0.05 then
+                    Lighting.ClockTime = p.clock or 14
+                end
+            end
+            restore()
+        end)
+    end)() end
+
     -- autoload first, THEN start autosaving, so the defaults never overwrite your saved settings
     task.defer(function()
         if autoOn then
