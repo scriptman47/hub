@@ -1454,16 +1454,18 @@ local infoLeft = create("Frame", {
         VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder,
     }),
 })
-local avatar = create("ImageLabel", {
-    Size = UDim2.fromOffset(26, 26), BackgroundColor3 = THEME.item, LayoutOrder = 1, Parent = infoLeft,
+local avatar = create("ImageButton", {
+    Size = UDim2.fromOffset(26, 26), BackgroundColor3 = THEME.item, LayoutOrder = 1, AutoButtonColor = true,
+    Parent = infoLeft,
 }, { corner(13), stroke(THEME.accent, 0.3, 1) })
+Live.infoAvatar = avatar
 task.spawn(function()
     local ok, img = pcall(function()
         return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48)
     end)
-    if ok then avatar.Image = img end
+    if ok then avatar.Image = img; Live.myHeadshot = img end
 end)
-text(infoLeft, {
+Live.infoName = text(infoLeft, {
     Size = UDim2.fromOffset(0, 26), AutomaticSize = Enum.AutomaticSize.X, LayoutOrder = 2,
     Font = Enum.Font.GothamBold, TextSize = 13, TextTruncate = Enum.TextTruncate.None,
     RichText = true,
@@ -4232,8 +4234,6 @@ do (function()
     end
     local cA = Card(secStats, "Time Training")
     local gA = grid(cA, KEYS)
-    local cN = Card(secStats, "Stats Now")
-    local gN = grid(cN, { "TP", "FS", "BT", "PP", "MS", "JF" })
     local function fill(g, t)
         g.Time.Text = dur(t.time)
         g.Ticks.Text = formatNum(t.ticks)
@@ -4264,7 +4264,7 @@ do (function()
                 if lastToken and tk > lastToken then add("tokens", nil, tk - lastToken) end
                 lastToken = tk
             end
-            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cA.frame.Visible or cN.frame.Visible or cAll.frame.Visible then
+            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cA.frame.Visible or cAll.frame.Visible then
                 fill(gS, session)
                 fill(g24, last24())
                 fill(gT, saved.total)
@@ -4272,13 +4272,6 @@ do (function()
                 for _, key in ipairs(KEYS) do
                     gA[key].Text = dur(session.timeIn[key] or 0) .. "  /  " .. dur(saved.total.timeIn[key] or 0)
                 end
-                local tp = 0
-                for _, key in ipairs(KEYS) do
-                    local v = readStat(key)
-                    tp = tp + (v or 0)
-                    gN[key].Text = v and formatNum(v) or "?"
-                end
-                gN.TP.Text = formatNum(tp)
             end
             if os.clock() - savedAt > 30 then
                 savedAt = os.clock()
@@ -4371,75 +4364,92 @@ do (function()
         return board, j.sha
     end
 
-    local c = Card(secStats, "Everyone (shared)")
-    local rows = {}
-    for i = 1, 3 do
-        local f = itemBase(c, 34)
-        local icon = create("ImageLabel", { Position = UDim2.fromOffset(6, 3), Size = UDim2.fromOffset(28, 28),
-            BackgroundTransparency = 1, Image = "", Parent = f }, { corner(14) })
-        local t = text(f, { Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -50, 1, 0), TextSize = 11, Text = "" })
-        rows[i] = { frame = f, icon = icon, text = t }
-    end
-    local status = Label(c, { text = "", color = THEME.sub, size = 10, wrap = true, height = 30 })
-
-    local function show(board)
-        local list = {}
-        local all = { time = 0, gained = 0 }
-        for id, p in pairs(board.players or {}) do
-            table.insert(list, { id = tonumber(id), p = p })
-            all.time = all.time + (tonumber(p.time) or 0)
-            all.gained = all.gained + (tonumber(p.gained) or 0)
+    -- Hidden: click your own avatar in the stats bar to see everyone's icons; click one to
+    -- show their stats in the bar (no names anywhere). Click your own icon to go back.
+    local popup = create("Frame", {
+        AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 8, 1, -46), Size = UDim2.fromOffset(0, 44),
+        AutomaticSize = Enum.AutomaticSize.X, BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.1,
+        Visible = false, ZIndex = 20, Parent = dock,
+    }, {
+        corner(12), stroke(THEME.accent, 0.5, 1),
+        create("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }),
+        create("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+            VerticalAlignment = Enum.VerticalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder }),
+    })
+    local function setViewing(entry)
+        Live.viewing = entry
+        if entry then
+            Live.infoAvatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(entry.id) .. "&w=48&h=48"
+            local mins = entry.at and math.floor((os.time() - entry.at) / 60) or nil
+            Live.infoName.Text = '<font color="#969BA8">viewing  ·  ' .. (mins and (mins .. "m ago") or "?") .. "</font>"
+        else
+            Live.infoAvatar.Image = Live.myHeadshot or ""
+            Live.infoName.Text = string.format('%s <font color="#969BA8">@%s</font>', player.DisplayName, player.Name)
         end
-        table.sort(list, function(a, b) return (tonumber(a.p.time) or 0) > (tonumber(b.p.time) or 0) end)
-        for i, r in ipairs(rows) do
-            local e = list[i]
-            r.frame.Visible = e ~= nil
-            if e then
-                r.icon.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(e.id) .. "&w=48&h=48"
-                r.text.Text = string.format("+%s stats  |  %s  |  %s ticks", formatNum(tonumber(e.p.gained) or 0),
-                    Farm.duration(tonumber(e.p.time) or 0), formatNum(tonumber(e.p.ticks) or 0))
+    end
+    local function fillPopup()
+        for _, ch in ipairs(popup:GetChildren()) do
+            if ch:IsA("ImageButton") then ch:Destroy() end
+        end
+        local entries = { { id = player.UserId, me = true } }
+        for id, p in pairs(Live.board and Live.board.players or {}) do
+            if tonumber(id) ~= player.UserId and type(p) == "table" then
+                table.insert(entries, { id = tonumber(id), now = p.now, at = p.at })
             end
         end
-        status:Set(string.format("Everyone: +%s stats in %s\n%d accounts, synced %s", formatNum(all.gained),
-            Farm.duration(all.time), #list, os.date("%H:%M")))
+        for i, e in ipairs(entries) do
+            local b = create("ImageButton", {
+                Size = UDim2.fromOffset(34, 34), LayoutOrder = i, BackgroundColor3 = THEME.item, ZIndex = 21,
+                Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(e.id) .. "&w=48&h=48", Parent = popup,
+            }, { corner(17), stroke(e.me and THEME.accent or THEME.text, e.me and 0.2 or 0.7, 1) })
+            b.MouseButton1Click:Connect(function()
+                setViewing(not e.me and e or nil)
+                popup.Visible = false
+            end)
+        end
+        if #entries == 1 then
+            UI.notify(token() and "No one else has synced yet" or "Add your GitHub token to see others")
+        end
     end
+    Live.infoAvatar.MouseButton1Click:Connect(function()
+        popup.Visible = not popup.Visible
+        if popup.Visible then fillPopup() end
+    end)
 
     task.spawn(function()
         task.wait(20)
         while not S.Unloaded do
             local tok = token()
-            if not req then
-                status:Set("Executor has no request() - can't sync")
-            elseif not tok then
-                status:Set("Put a GitHub token in\nworkspace/SPTSGui/github_token.txt")
-            else
+            if req and tok then
                 -- read, put our own entry in, write back (retry once if someone else wrote meanwhile)
                 for _ = 1, 2 do
                     local board, sha, err = fetch(tok)
-                    if not board then status:Set("Sync failed: " .. tostring(err)) break end
+                    if not board then UI.log("[shared] sync failed: " .. tostring(err)) break end
                     local t = Live.statsTotal and Live.statsTotal()
                     if t then
                         local gained = 0
                         for _, v in pairs(t.gains or {}) do gained = gained + (tonumber(v) or 0) end
+                        local now = {}
+                        for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do now[k] = readStat(k) end
                         board.players[tostring(player.UserId)] = {
-                            time = t.time, ticks = t.ticks, tokens = t.tokens, gained = gained, at = os.time(),
+                            time = t.time, ticks = t.ticks, tokens = t.tokens, gained = gained, at = os.time(), now = now,
                         }
                     end
                     local file = enc64(crypt(HttpService:JSONEncode(board), tok))
                     local r = call("PUT", tok, { message = "update", content = enc64(file), sha = sha })
                     if r and (r.StatusCode == 200 or r.StatusCode == 201) then
-                        show(board)
+                        Live.board = board
                         break
                     elseif r and r.StatusCode == 409 then
                         task.wait(3) -- someone else just wrote it: read again
                     else
-                        status:Set("Upload failed: HTTP " .. tostring(r and r.StatusCode))
-                        show(board)
+                        UI.log("[shared] upload failed: HTTP " .. tostring(r and r.StatusCode))
+                        Live.board = board
                         break
                     end
                 end
             end
-            task.wait(900)
+            task.wait(600)
         end
     end)
 end)() end
@@ -5767,12 +5777,17 @@ task.spawn(function()
             end
         end
         local stats = {}
+        local viewing = Live.viewing
         for key, lbl in pairs(statLabels) do
             stats[key] = readStat(key)
-            lbl:Set(key .. " " .. formatFull(stats[key]))
+            local shown = stats[key]
+            if viewing then shown = tonumber(viewing.now and viewing.now[key]) end
+            lbl:Set(key .. " " .. formatFull(shown))
         end
         local total = 0
-        for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do total = total + (stats[k] or 0) end
+        for _, k in ipairs({ "FS", "BT", "PP", "MS", "JF" }) do
+            total = total + ((viewing and tonumber(viewing.now and viewing.now[k])) or (not viewing and stats[k]) or 0)
+        end
         tpChip:Set("TP " .. formatFull(total))
         for n, h in pairs(npcButtons) do
             local name, rec = npcAreaInfo(n)
