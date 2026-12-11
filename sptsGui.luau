@@ -4116,26 +4116,77 @@ do (function()
         end
         return out
     end
-    local function summary(t)
-        local g = {}
-        for _, k in ipairs(KEYS) do
-            if (t.gains[k] or 0) > 0 then table.insert(g, k .. " +" .. formatNum(t.gains[k])) end
+
+    -- one panel per card: a row per line, name on the left, value on the right
+    local function grid(card, names)
+        local f = itemBase(card, 143)
+        f.AutoButtonColor = false
+        local rows = {}
+        local h = math.floor(135 / #names)
+        for i, name in ipairs(names) do
+            local y = 4 + (i - 1) * h
+            local col = STAT_COLORS[name] or THEME.sub
+            text(f, {
+                Position = UDim2.fromOffset(12, y), Size = UDim2.new(0.45, -12, 0, h), TextSize = 12,
+                Font = Enum.Font.GothamBold, TextColor3 = col, Text = name,
+            })
+            rows[name] = text(f, {
+                Position = UDim2.new(0.45, 0, 0, y), Size = UDim2.new(0.55, -12, 0, h), TextSize = 12,
+                TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = THEME.text, Text = "-",
+            })
         end
-        return string.format("Time: %s\nTicks: %s   Tokens: +%s\n%s", dur(t.time), formatNum(t.ticks),
-            formatNum(t.tokens), #g > 0 and table.concat(g, "  ") or "No stats gained yet")
+        return rows
     end
-
+    local SUM_ROWS = { "Time", "Ticks", "Tokens", "FS", "BT", "PP", "MS", "JF" }
     local cS = Card(secStats, "This Session")
-    local lS = Label(cS, { text = "", size = 11, wrap = true, height = 140 })
+    local gS = grid(cS, SUM_ROWS)
     local c24 = Card(secStats, "Past 24 Hours")
-    local l24 = Label(c24, { text = "", size = 11, wrap = true, height = 140 })
+    local g24 = grid(c24, SUM_ROWS)
     local cT = Card(secStats, "All Time (with script)")
-    local lT = Label(cT, { text = "", size = 11, wrap = true, height = 140 })
-    local cA = Card(secStats, "Time Training")
-    local lA = Label(cA, { text = "", size = 11, wrap = true, height = 140 })
+    local gT = grid(cT, SUM_ROWS)
+    local cAll = Card(secStats, "All Accounts (with script)")
+    local gAll = grid(cAll, SUM_ROWS)
+    -- every account's saved totals (stats_<UserId>.json), re-read every 30s; this account live
+    local others, othersAt = blank(), -math.huge
+    local function allAccounts()
+        if os.clock() - othersAt > 30 then
+            othersAt = os.clock()
+            others = blank()
+            pcall(function()
+                for _, path in ipairs(listfiles("SPTSGui")) do
+                    local id = string.match(path, "stats_(%d+)%.json$")
+                    if id and tonumber(id) ~= player.UserId then
+                        local ok, d = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+                        local t = ok and type(d) == "table" and d.total
+                        if type(t) == "table" then
+                            others.time = others.time + (tonumber(t.time) or 0)
+                            others.ticks = others.ticks + (tonumber(t.ticks) or 0)
+                            others.tokens = others.tokens + (tonumber(t.tokens) or 0)
+                            for k, v in pairs(t.gains or {}) do others.gains[k] = (others.gains[k] or 0) + (tonumber(v) or 0) end
+                        end
+                    end
+                end
+            end)
+        end
+        local out = blank()
+        local mine = saved.total
+        out.time, out.ticks, out.tokens = others.time + mine.time, others.ticks + mine.ticks, others.tokens + mine.tokens
+        for _, k in ipairs(KEYS) do out.gains[k] = (others.gains[k] or 0) + (mine.gains[k] or 0) end
+        return out
+    end
+    local cA = Card(secStats, "Time Training  (session / all)")
+    local gA = grid(cA, KEYS)
     local cN = Card(secStats, "Your Stats Now")
-    local lN = Label(cN, { text = "", size = 11, wrap = true, height = 140 })
-
+    local gN = grid(cN, { "TP", "FS", "BT", "PP", "MS", "JF" })
+    local function fill(g, t)
+        g.Time.Text = dur(t.time)
+        g.Ticks.Text = formatNum(t.ticks)
+        g.Tokens.Text = "+" .. formatNum(t.tokens)
+        for _, k in ipairs(KEYS) do
+            local v = t.gains[k] or 0
+            g[k].Text = v > 0 and ("+" .. formatNum(v)) or "-"
+        end
+    end
     local lastToken
     local savedAt = os.clock()
     task.spawn(function()
@@ -4157,22 +4208,21 @@ do (function()
                 if lastToken and tk > lastToken then add("tokens", nil, tk - lastToken) end
                 lastToken = tk
             end
-            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cA.frame.Visible or cN.frame.Visible then
-                lS:Set(summary(session))
-                l24:Set(summary(last24()))
-                lT:Set(summary(saved.total))
-                local rows = { "session  /  all time" }
+            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cA.frame.Visible or cN.frame.Visible or cAll.frame.Visible then
+                fill(gS, session)
+                fill(g24, last24())
+                fill(gT, saved.total)
+                fill(gAll, allAccounts())
                 for _, key in ipairs(KEYS) do
-                    table.insert(rows, string.format("%s  %s  /  %s", key, dur(session.timeIn[key] or 0), dur(saved.total.timeIn[key] or 0)))
+                    gA[key].Text = dur(session.timeIn[key] or 0) .. "  /  " .. dur(saved.total.timeIn[key] or 0)
                 end
-                lA:Set(table.concat(rows, "\n"))
-                local now = {}
+                local tp = 0
                 for _, key in ipairs(KEYS) do
                     local v = readStat(key)
-                    table.insert(now, key .. "  " .. (v and formatNum(v) or "?"))
+                    tp = tp + (v or 0)
+                    gN[key].Text = v and formatNum(v) or "?"
                 end
-                local tp = d and tonumber(d.TotalPower)
-                lN:Set((tp and ("TP  " .. formatNum(tp) .. "\n") or "") .. table.concat(now, "\n"))
+                gN.TP.Text = formatNum(tp)
             end
             if os.clock() - savedAt > 30 then
                 savedAt = os.clock()
@@ -4427,143 +4477,66 @@ do (function()
         callback = function(v) UI.spinSpeed = v end })
 
     -- ===== Skybox =====
-    -- Looks are made from Lighting settings (time of day, atmosphere, colour grading, stars),
-    -- so no image uploads are needed. Add your own image skies to CUSTOM_SKIES below
-    -- (one rbxassetid for all six faces, or a table of six).
+    -- Only swaps the sky's pictures (the Sky object). Lighting, colours and time of day are left
+    -- exactly as the game has them. Each sky is six image faces; add your own to SKIES.
     do (function()
         local Lighting = game:GetService("Lighting")
-        local RGB3 = Color3.fromRGB
+        local function six(bk, dn, ft, lf, rt, up)
+            local f = function(id) return "rbxassetid://" .. id end
+            return { Bk = f(bk), Dn = f(dn), Ft = f(ft), Lf = f(lf), Rt = f(rt), Up = f(up) }
+        end
         local SKIES = {
-            { name = "Clear Day", top = RGB3(70, 140, 255), bottom = RGB3(185, 218, 255), clock = 12.5, sun = true,
-              atmo = { RGB3(199, 220, 255), RGB3(106, 112, 125), 0.25, 0, 0.5 }, tint = RGB3(235, 245, 255), stars = 0,
-              amb = RGB3(120, 130, 145), out = RGB3(150, 160, 180), bright = 3, shift = RGB3(255, 248, 230), sat = 0.15, contrast = 0.05 },
-            { name = "Dawn", top = RGB3(110, 150, 225), bottom = RGB3(255, 196, 165), clock = 6.3, sun = true,
-              atmo = { RGB3(255, 205, 180), RGB3(120, 100, 140), 0.32, 0.4, 1.2 }, tint = RGB3(255, 190, 170), stars = 500,
-              amb = RGB3(120, 95, 110), out = RGB3(190, 140, 140), bright = 2, shift = RGB3(255, 170, 130), sat = 0.1 },
-            { name = "Sunset", top = RGB3(60, 40, 120), bottom = RGB3(255, 140, 70), clock = 17.8, sun = true,
-              atmo = { RGB3(255, 170, 120), RGB3(110, 60, 90), 0.38, 0.6, 1.6 }, tint = RGB3(255, 165, 110), stars = 800,
-              amb = RGB3(110, 70, 80), out = RGB3(200, 120, 90), bright = 2, shift = RGB3(255, 130, 70), sat = 0.2, contrast = 0.08 },
-            { name = "Night", top = RGB3(6, 10, 30), bottom = RGB3(30, 42, 85), clock = 0, moon = true,
-              atmo = { RGB3(40, 52, 95), RGB3(20, 25, 50), 0.35, 0, 1 }, tint = RGB3(120, 140, 230), stars = 5000,
-              amb = RGB3(45, 55, 95), out = RGB3(70, 85, 140), bright = 1, shift = RGB3(140, 160, 255), sat = -0.15 },
-            { name = "Neon", top = RGB3(40, 0, 85), bottom = RGB3(0, 200, 255), clock = 21, moon = true,
-              atmo = { RGB3(130, 70, 255), RGB3(0, 160, 255), 0.4, 1, 1 }, tint = RGB3(210, 120, 255), stars = 3000,
-              amb = RGB3(90, 40, 140), out = RGB3(60, 120, 220), bright = 1.5, shift = RGB3(255, 60, 220), sat = 0.5, contrast = 0.1 },
-            { name = "Blood Moon", top = RGB3(25, 0, 5), bottom = RGB3(125, 10, 22), clock = 0, moon = true,
-              atmo = { RGB3(150, 20, 30), RGB3(60, 0, 10), 0.45, 0.3, 1 }, tint = RGB3(255, 130, 130), stars = 2000,
-              amb = RGB3(110, 20, 25), out = RGB3(150, 30, 35), bright = 1, shift = RGB3(255, 40, 40), contrast = 0.1 },
-            { name = "Overcast", top = RGB3(140, 145, 155), bottom = RGB3(192, 196, 202), clock = 13,
-              atmo = { RGB3(200, 200, 205), RGB3(150, 150, 155), 0.5, 0, 2 }, tint = RGB3(205, 212, 220), stars = 0,
-              amb = RGB3(120, 122, 128), out = RGB3(130, 132, 138), bright = 1, sat = -0.45, contrast = -0.05 },
-            { name = "Void", top = RGB3(0, 0, 0), bottom = RGB3(16, 0, 26), clock = 0,
-              atmo = { RGB3(20, 0, 32), RGB3(0, 0, 0), 0.6, 0, 0 }, tint = RGB3(150, 120, 210), stars = 0,
-              amb = RGB3(45, 25, 70), out = RGB3(60, 35, 90), bright = 0.5, sat = -0.2, contrast = 0.2 },
+            { name = "Sky 1", faces = six(144933338, 144931530, 144933262, 144933244, 144933299, 144931564) },
+            { name = "Sky 2", faces = six(225469345, 225469349, 225469359, 225469364, 225469372, 225469380) },
+            { name = "Stars", faces = six(2570432999, 2570433005, 2570432998, 2570433000, 2570432997, 2570432996) },
+            { name = "Sky 4", faces = six(92464172, 92464250, 92464217, 92464234, 92464189, 92464157) },
         }
-        local CUSTOM_SKIES = {
-            -- { name = "My Sky", image = "rbxassetid://000000" },
-            -- { name = "My Sky 2", faces = { Bk = "rbxassetid://..", Dn = "..", Ft = "..", Lf = "..", Rt = "..", Up = ".." } },
-        }
-        for _, c in ipairs(CUSTOM_SKIES) do
-            c.top, c.bottom, c.clock, c.custom = RGB3(60, 60, 70), RGB3(30, 30, 35), 14, true
-            table.insert(SKIES, c)
-        end
 
-        -- remember the game's own lighting so turning it off puts everything back
-        local original = nil
-        local function saveOriginal()
-            if original then return end
-            original = { ClockTime = Lighting.ClockTime, Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient,
-                Brightness = Lighting.Brightness, ColorShift_Top = Lighting.ColorShift_Top, stashed = {} }
-            for _, ch in ipairs(Lighting:GetChildren()) do
-                if ch:IsA("Sky") or ch:IsA("Atmosphere") then
-                    table.insert(original.stashed, ch)
-                    ch.Parent = nil
-                end
-            end
-        end
-        local function clearOurs()
-            for _, n in ipairs({ "SPTSSky", "SPTSAtmo", "SPTSGrade" }) do
+        -- the game's own Sky is parked (not deleted) while ours is on, and put back after
+        local stashed = nil
+        local function restore()
+            local ours = Lighting:FindFirstChild("SPTSSky")
+            if ours then ours:Destroy() end
+            for _, n in ipairs({ "SPTSAtmo", "SPTSGrade" }) do -- left over from older versions
                 local o = Lighting:FindFirstChild(n)
                 if o then o:Destroy() end
             end
+            if stashed then
+                for _, ch in ipairs(stashed) do pcall(function() ch.Parent = Lighting end) end
+                stashed = nil
+            end
         end
-        local function restore()
-            clearOurs()
-            if not original then return end
-            Lighting.ClockTime = original.ClockTime
-            Lighting.Ambient = original.Ambient
-            Lighting.OutdoorAmbient = original.OutdoorAmbient
-            Lighting.Brightness = original.Brightness
-            Lighting.ColorShift_Top = original.ColorShift_Top
-            for _, ch in ipairs(original.stashed) do pcall(function() ch.Parent = Lighting end) end
-            original = nil
-        end
-
         local function apply(p)
-            saveOriginal()
-            clearOurs()
-            local sky = Instance.new("Sky")
+            if not stashed then
+                stashed = {}
+                for _, ch in ipairs(Lighting:GetChildren()) do
+                    if ch:IsA("Sky") and ch.Name ~= "SPTSSky" then
+                        table.insert(stashed, ch)
+                        ch.Parent = nil
+                    end
+                end
+            end
+            local sky = Lighting:FindFirstChild("SPTSSky") or Instance.new("Sky")
             sky.Name = "SPTSSky"
-            sky.StarCount = p.stars or 3000
-            sky.CelestialBodiesShown = not p.custom and (p.sun or p.moon) or false
-            local faces = p.faces or (p.image and { Bk = p.image, Dn = p.image, Ft = p.image, Lf = p.image, Rt = p.image, Up = p.image })
-            if faces then
-                for k, v in pairs(faces) do sky["Skybox" .. k] = v end
+            local old = stashed[1]
+            if old then
+                sky.CelestialBodiesShown, sky.StarCount = old.CelestialBodiesShown, old.StarCount
+                sky.SunAngularSize, sky.MoonAngularSize = old.SunAngularSize, old.MoonAngularSize
             end
+            for k, v in pairs(p.faces) do sky["Skybox" .. k] = v end
             sky.Parent = Lighting
-            if p.atmo then
-                local a = Instance.new("Atmosphere")
-                a.Name = "SPTSAtmo"
-                -- kept very thin: the map is huge and you often see it from far up, where a normal
-                -- density turns into a solid wall of fog. This is just enough to tint the horizon.
-                a.Color, a.Decay, a.Glare = p.atmo[1], p.atmo[2], p.atmo[4]
-                -- Density fogs up the map, Haze colours the sky itself: keep density low and
-                -- haze high so the sky (what you mostly see from up high) takes the colour.
-                -- From high up any real fog or haze turns the whole screen one colour, so the
-                -- atmosphere is nearly off; the colour comes from the screen tint below instead.
-                a.Density = 0.01
-                a.Haze = 0
-                a.Offset = 0
-                a.Parent = Lighting
-            end
-            local cc = Instance.new("ColorCorrectionEffect")
-            cc.Name = "SPTSGrade"
-            cc.TintColor = p.tint or Color3.new(1, 1, 1)
-            cc.Saturation = p.sat or 0
-            cc.Contrast = p.contrast or 0
-            cc.Parent = Lighting
-            Lighting.ClockTime = p.clock or 14
-            -- the look comes mostly from lighting now (fog is kept thin so you can see the map)
-            if p.amb then Lighting.Ambient = p.amb end
-            if p.out then Lighting.OutdoorAmbient = p.out end
-            if p.bright then Lighting.Brightness = p.bright end
-            Lighting.ColorShift_Top = p.shift or original.ColorShift_Top
         end
 
         S.skyOn = false
         S.skyIndex = 1
 
-        -- the card: a big preview with arrows, like the teleport cards
+        -- the card: a big preview (the sky's front picture) with arrows, like the teleport cards
         local c = Card(secSettings, "Skybox")
         local holder = create("Frame", {
-            Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -48), BackgroundColor3 = Color3.new(1, 1, 1),
-            ZIndex = 1, Parent = c.frame,
+            Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 1, -48), BackgroundColor3 = Color3.new(0, 0, 0),
+            BackgroundTransparency = 0.6, ZIndex = 1, ClipsDescendants = true, Parent = c.frame,
         }, { corner(9) })
-        local grad = create("UIGradient", { Rotation = 90, Parent = holder })
-        local orb = create("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.72, 0.42), Size = UDim2.fromOffset(34, 34),
-            BackgroundColor3 = Color3.new(1, 1, 1), ZIndex = 2, Parent = holder,
-        }, { corner(17) })
-        local starFrame = create("Frame", { Size = UDim2.fromScale(1, 0.7), BackgroundTransparency = 1, ZIndex = 2, Parent = holder })
-        local rng = Random.new(7)
-        for _ = 1, 26 do
-            create("Frame", {
-                Position = UDim2.fromScale(rng:NextNumber(0.04, 0.96), rng:NextNumber(0.05, 0.9)),
-                Size = UDim2.fromOffset(2, 2), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
-                ZIndex = 2, Parent = starFrame,
-            })
-        end
-        local img = create("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Visible = false,
+        local img = create("ImageLabel", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
             ScaleType = Enum.ScaleType.Crop, ZIndex = 2, Parent = holder }, { corner(9) })
         for _, lbl in ipairs({ c.headerLabel, c.titleLabel }) do
             lbl.ZIndex = 3
@@ -4591,14 +4564,7 @@ do (function()
         local function refresh()
             local p = SKIES[S.skyIndex]
             c.titleLabel.Text = p.name
-            grad.Color = ColorSequence.new(p.top, p.bottom)
-            orb.Visible = (p.sun or p.moon) and true or false
-            orb.BackgroundColor3 = p.sun and RGB3(255, 236, 170) or RGB3(230, 235, 255)
-            orb.Position = p.sun and UDim2.fromScale(0.72, 0.62) or UDim2.fromScale(0.72, 0.38)
-            starFrame.Visible = (p.stars or 0) >= 1000
-            local face = p.image or (p.faces and p.faces.Ft)
-            img.Visible = face ~= nil
-            img.Image = face or ""
+            img.Image = p.faces.Ft
             countLbl.Text = string.format("%d / %d  %s", S.skyIndex, #SKIES, S.skyOn and "|  ON" or "")
             toggleBtn.Text = S.skyOn and "Turn off" or "Turn on"
             toggleBtn.BackgroundColor3 = S.skyOn and THEME.bad or THEME.accent
@@ -4625,20 +4591,10 @@ do (function()
             if not S.skyOn then restore() end
             refresh()
         end }
+        restore() -- clears anything an older version left behind
         refresh()
-        -- the game may run its own day/night cycle: keep our time of day while it's on
         task.spawn(function()
-            while not S.Unloaded do
-                task.wait(1)
-                local p = SKIES[S.skyIndex]
-                -- the game changes lighting on its own (day cycle, areas), so keep ours in place
-                if S.skyOn and p then
-                    if math.abs(Lighting.ClockTime - (p.clock or 14)) > 0.05 then Lighting.ClockTime = p.clock or 14 end
-                    if p.amb and Lighting.Ambient ~= p.amb then Lighting.Ambient = p.amb end
-                    if p.out and Lighting.OutdoorAmbient ~= p.out then Lighting.OutdoorAmbient = p.out end
-                    if p.bright and Lighting.Brightness ~= p.bright then Lighting.Brightness = p.bright end
-                end
-            end
+            while not S.Unloaded do task.wait(1) end
             restore()
         end)
     end)() end
