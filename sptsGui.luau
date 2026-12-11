@@ -3685,16 +3685,25 @@ do (function()
     local status
 
     -- join a random other public server that has room
-    function Live.serverHop()
+    -- maxPlayers: only servers with at most that many players, quietest first
+    function Live.serverHop(maxPlayers)
         local data = fetchJson(string.format(
-            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=Desc&excludeFullGames=true&limit=100", placeId))
+            "https://games.roblox.com/v1/games/%d/servers/Public?sortOrder=%s&excludeFullGames=true&limit=100",
+            placeId, maxPlayers and "Asc" or "Desc"))
         local options = {}
         for _, srv in ipairs(data and data.data or {}) do
-            if srv.id ~= currentJobId and (srv.playing or 0) < (srv.maxPlayers or 0) then table.insert(options, srv) end
+            local n = srv.playing or 0
+            if srv.id ~= currentJobId and n < (srv.maxPlayers or 0) and (not maxPlayers or n <= maxPlayers) then
+                table.insert(options, srv)
+            end
         end
         if #options == 0 then
-            UI.notify("No other server to hop to")
+            UI.notify(maxPlayers and "No quiet server found" or "No other server to hop to")
             return false
+        end
+        if maxPlayers then
+            table.sort(options, function(a, b) return (a.playing or 0) < (b.playing or 0) end)
+            while #options > 5 do table.remove(options) end -- one of the 5 quietest
         end
         local pick = options[Random.new():NextInteger(1, #options)]
         pcall(function() TeleportService:TeleportToPlaceInstance(placeId, pick.id, player) end)
@@ -3797,6 +3806,144 @@ do (function()
 end)() end
 
 -- ===== Settings =====
+-- ===== Quiet servers + anti-lag =====
+do (function()
+    -- players in this server who are on a strength leaderboard (not the reputation boards)
+    function Live.strongPlayers()
+        local boards = workspace:FindFirstChild("Leaderboards") or workspace:FindFirstChild("Leaderboards", true)
+        local out = {}
+        if not boards then return out end
+        local texts = {}
+        for _, d in ipairs(boards:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text ~= "" then
+                local a, board = d.Parent, nil
+                while a and a ~= boards do
+                    if string.find(a.Name, "LeaderBoard") then board = a.Name break end
+                    a = a.Parent
+                end
+                if not (board and string.find(string.upper(board), "REP")) then
+                    table.insert(texts, string.lower(d.Text))
+                end
+            end
+        end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= player then
+                local n = string.lower(plr.Name)
+                for _, t in ipairs(texts) do
+                    if string.find(t, n, 1, true) then table.insert(out, plr) break end
+                end
+            end
+        end
+        return out
+    end
+
+    local cQ = Card(secServers, "Quiet Servers")
+    Toggle(cQ, { title = "Only farm in quiet servers", default = false, flag = "quietOnly",
+        callback = function(v) S.quietOnly = v end })
+    Slider(cQ, { title = "Hop if more players than", min = 2, max = 20, default = 8, flag = "quietMax",
+        callback = function(v) S.quietMax = v end })
+    Slider(cQ, { title = "Hop if strong players >=", min = 1, max = 6, default = 2, flag = "quietStrong",
+        callback = function(v) S.quietStrong = v end })
+    local qLbl = Label(cQ, { text = "", color = THEME.sub, size = 10, wrap = true, height = 30 })
+    task.spawn(function()
+        local started = os.clock()
+        local lastHop = -math.huge
+        while not S.Unloaded do
+            local count = #Players:GetPlayers()
+            local strong = Live.strongPlayers()
+            qLbl:Set(string.format("Here: %d players, %d on strength boards.\nOnly while an autofarm is on.", count, #strong))
+            local farming = S.farmOn or S.npcArea ~= nil
+            -- give the server 20s after joining (people leave, boards fill in) before judging it
+            if S.quietOnly and farming and os.clock() - started > 20 and os.clock() - lastHop > 60 then
+                local why
+                if count > (S.quietMax or 8) then
+                    why = count .. " players"
+                elseif #strong >= (S.quietStrong or 2) then
+                    why = #strong .. " strong players"
+                end
+                if why and Live.serverHop then
+                    lastHop = os.clock()
+                    UI.notify("Server too busy (" .. why .. ") - hopping to a quiet one")
+                    UI.log("[quiet] hopping: " .. why)
+                    task.wait(2)
+                    Live.serverHop(S.quietMax or 8)
+                end
+            end
+            task.wait(5)
+        end
+    end)
+
+    -- Anti-lag: hides textures, flattens materials and switches off effects, including on
+    -- anything added later. Everything is remembered so turning an option off puts it back.
+    local saved = setmetatable({}, { __mode = "k" })
+    local function remember(inst, prop)
+        saved[inst] = saved[inst] or {}
+        if saved[inst][prop] == nil then saved[inst][prop] = inst[prop] end
+    end
+    local function apply(inst)
+        pcall(function()
+            if S.lagTextures and (inst:IsA("Decal") or inst:IsA("Texture")) then
+                remember(inst, "Transparency"); inst.Transparency = 1
+            elseif S.lagMaterials and inst:IsA("BasePart") and not inst:IsA("Terrain") then
+                if inst.Material ~= Enum.Material.SmoothPlastic and inst.Material ~= Enum.Material.Neon
+                    and inst.Material ~= Enum.Material.Glass and inst.Material ~= Enum.Material.ForceField then
+                    remember(inst, "Material"); inst.Material = Enum.Material.SmoothPlastic
+                end
+                if inst:IsA("MeshPart") and S.lagTextures and inst.TextureID ~= "" then
+                    remember(inst, "TextureID"); inst.TextureID = ""
+                end
+            elseif S.lagEffects and (inst:IsA("ParticleEmitter") or inst:IsA("Trail") or inst:IsA("Beam")
+                or inst:IsA("Smoke") or inst:IsA("Fire") or inst:IsA("Sparkles")) then
+                remember(inst, "Enabled"); inst.Enabled = false
+            end
+            if S.lagTextures and inst:IsA("SurfaceAppearance") then
+                -- can't be hidden by a property: park it in nil and remember where it was
+                saved[inst] = saved[inst] or { Parent = inst.Parent }
+                inst.Parent = nil
+            end
+        end)
+    end
+    local function restoreAll()
+        for inst, props in pairs(saved) do
+            pcall(function()
+                for prop, v in pairs(props) do inst[prop] = v end
+            end)
+        end
+        table.clear(saved)
+    end
+    local function reapply()
+        restoreAll()
+        if not (S.lagTextures or S.lagMaterials or S.lagEffects) then return end
+        task.spawn(function()
+            for i, d in ipairs(workspace:GetDescendants()) do
+                apply(d)
+                if i % 3000 == 0 then task.wait() end
+            end
+        end)
+    end
+    track(workspace.DescendantAdded:Connect(function(d)
+        if S.lagTextures or S.lagMaterials or S.lagEffects then apply(d) end
+    end))
+    local cL = Card(secServers, "Anti-Lag")
+    Toggle(cL, { title = "Remove textures", default = false, flag = "lagTextures",
+        callback = function(v) S.lagTextures = v; reapply() end })
+    Toggle(cL, { title = "Plain materials", default = false, flag = "lagMaterials",
+        callback = function(v) S.lagMaterials = v; reapply() end })
+    Toggle(cL, { title = "No particles / effects", default = false, flag = "lagEffects",
+        callback = function(v) S.lagEffects = v; reapply() end })
+    Toggle(cL, { title = "No shadows", default = false, flag = "lagShadows",
+        callback = function(v)
+            S.lagShadows = v
+            local L = game:GetService("Lighting")
+            if v then
+                if Live.shadowsWere == nil then Live.shadowsWere = L.GlobalShadows end
+                L.GlobalShadows = false
+            elseif Live.shadowsWere ~= nil then
+                L.GlobalShadows = Live.shadowsWere
+            end
+        end })
+end)() end
+
 -- ===== Player Watch (replaces the separate autowarn script) =====
 -- Threats: anyone on the game's leaderboards (the strongest players), anyone the game has
 -- marked for revenge (they killed you), and anyone who killed you this session.
