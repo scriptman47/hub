@@ -4254,6 +4254,12 @@ do (function()
                 saved = d
                 saved.hours = type(d.hours) == "table" and d.hours or {}
                 for k, v in pairs(blank()) do if saved.total[k] == nil then saved.total[k] = v end end
+                -- carry "This Session" over rejoins and server hops: it only starts fresh
+                -- after the game's been closed for 10+ minutes
+                if type(d.session) == "table" and os.time() - (tonumber(d.savedAt) or 0) < 600 then
+                    session = d.session
+                    for k, v in pairs(blank()) do if session[k] == nil then session[k] = v end end
+                end
             end
         end
     end)
@@ -4449,7 +4455,8 @@ do (function()
                 fill(gT, saved.total)
                 fill(gAll, allAccounts())
             end
-            if os.clock() - savedAt > 30 then
+            if os.clock() - savedAt > 10 or Live.saveStatsNow then
+                Live.saveStatsNow = nil
                 savedAt = os.clock()
                 local nowH = math.floor(os.time() / 3600)
                 for h in pairs(saved.hours) do
@@ -4457,6 +4464,7 @@ do (function()
                 end
                 pcall(function()
                     if makefolder and isfolder and not isfolder("SPTSGui") then makefolder("SPTSGui") end
+                    saved.session, saved.savedAt = session, os.time()
                     writefile(FILE, HttpService:JSONEncode(saved))
                 end)
             end
