@@ -557,7 +557,7 @@ end
 local function flyRoute(root, cf)
     local d = plrData()
     local flySpeed = d and tonumber(d.FlySpeed)
-    if not (flySpeed and flySpeed > 0 and UI.canFly and UI.canFly()) then return false end
+    if not (flySpeed and flySpeed > 0 and Live.canFly and Live.canFly()) then return false end
     local weight = Live.moveWeight
     if weight and weight > 0 then
         fire("EquipWeight_Request", 0)
@@ -565,7 +565,7 @@ local function flyRoute(root, cf)
         d = plrData()
         flySpeed = (d and tonumber(d.FlySpeed)) or flySpeed
     end
-    if UI.startFlying then pcall(UI.startFlying) end
+    if Live.startFlying then pcall(Live.startFlying) end
     task.wait(0.3)
     root.Anchored = true
     local from, to = root.Position, cf.Position
@@ -2107,7 +2107,7 @@ local function startFlying()
     UI.log("[fly] restore " .. (flying() and "worked" or "failed") .. (handler and " (game handler)" or " (space key)"))
     return flying()
 end
-UI.startFlying = startFlying
+Live.startFlying = startFlying
 
 local function restoreLoadout(character, l)
     if not l then return end
@@ -3779,7 +3779,7 @@ canFly = function()
     end)
     return ok and r == true
 end
-UI.canFly = canFly
+Live.canFly = canFly
 local function stowOtherTools(keep)
     local char, bp = player.Character, player:FindFirstChild("Backpack")
     if not char or not bp then return end
