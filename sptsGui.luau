@@ -3434,7 +3434,16 @@ do (function()
                 while not S.Unloaded do
                     task.wait(5)
                     local r = getRoot()
+                    -- only remember spots with ground under them: coming back to a spot high in
+                    -- the sky (e.g. after flying up to look at the map) left you staring at the sky
+                    local grounded = false
                     if r then
+                        local params = RaycastParams.new()
+                        params.FilterType = Enum.RaycastFilterType.Exclude
+                        params.FilterDescendantsInstances = { player.Character }
+                        grounded = workspace:Raycast(r.Position, Vector3.new(0, -150, 0), params) ~= nil
+                    end
+                    if r and grounded then
                         pcall(writefile, POS_FILE, HttpService:JSONEncode({
                             x = r.Position.X, y = r.Position.Y, z = r.Position.Z, t = os.time() }))
                     end
