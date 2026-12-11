@@ -4487,7 +4487,8 @@ do (function()
             local n = fillPopup()
             popup.Visible = true
             popup.Size = UDim2.fromOffset(0, 30)
-            tw(popup, 0.3, { Size = UDim2.fromOffset(8 + n * 30, 30) })
+            -- 4px padding each side, 24px icons, 6px between them
+            tw(popup, 0.3, { Size = UDim2.fromOffset(8 + n * 24 + (n - 1) * 6, 30) })
             tw(Live.infoName, 0.2, { TextTransparency = 1 })
         else
             tw(popup, 0.2, { Size = UDim2.fromOffset(0, 30) })
