@@ -2068,7 +2068,11 @@ track(RunService.RenderStepped:Connect(function(dt)
                     local pt, depth = UI.projectInPreview(sp, top, size)
                     if pt and (not h.closeOnly or (isFocus and depth < sp.homeDist * 0.45)) then
                         shown = true
-                        sign.frame.Position = UDim2.fromOffset(pt.X, pt.Y)
+                        -- keep it under the card's title, and fully inside the preview
+                        local sc0 = h.closeOnly and math.clamp(90 / depth, 0.55, 1) or 1
+                        local x = math.clamp(pt.X, 75 * sc0, size.X - 75 * sc0)
+                        local y = math.max(pt.Y, 44 + 34 * sc0)
+                        sign.frame.Position = UDim2.fromOffset(x, y)
                         -- shrink with distance so far-away signs don't cover the preview
                         local sc = h.closeOnly and math.clamp(90 / depth, 0.55, 1) or 1
                         sign.frame.Size = UDim2.fromOffset(150 * sc, 34 * sc)
