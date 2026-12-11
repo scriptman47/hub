@@ -4170,18 +4170,25 @@ do (function()
     local function grid(card, names)
         local f = itemBase(card, 143)
         f.AutoButtonColor = false
+        f.BackgroundTransparency = 1
         local rows = {}
-        local h = math.floor(135 / #names)
+        local h = math.floor(143 / #names)
         for i, name in ipairs(names) do
-            local y = 4 + (i - 1) * h
-            local col = STAT_COLOURS[name] or THEME.sub
-            text(f, {
-                Position = UDim2.fromOffset(12, y), Size = UDim2.new(0.45, -12, 0, h), TextSize = 12,
-                Font = Enum.Font.GothamBold, TextColor3 = col, Text = name,
+            local y = (i - 1) * h
+            local col = STAT_COLOURS[name] or THEME.text
+            -- a soft band on every other row so the eye can follow a line across
+            local band = create("Frame", {
+                Position = UDim2.fromOffset(0, y), Size = UDim2.new(1, 0, 0, h), BorderSizePixel = 0,
+                BackgroundColor3 = THEME.item, BackgroundTransparency = i % 2 == 1 and 0.15 or 0.55, Parent = f,
+            }, { corner(5) })
+            text(band, {
+                Position = UDim2.fromOffset(10, 0), Size = UDim2.new(0.4, -10, 1, 0), TextSize = 12,
+                Font = Enum.Font.GothamMedium, TextColor3 = col, Text = name,
             })
-            rows[name] = text(f, {
-                Position = UDim2.new(0.45, 0, 0, y), Size = UDim2.new(0.55, -12, 0, h), TextSize = 12,
-                TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = THEME.text, Text = "-",
+            rows[name] = text(band, {
+                Position = UDim2.new(0.4, 0, 0, 0), Size = UDim2.new(0.6, -10, 1, 0), TextSize = 13,
+                Font = Enum.Font.GothamBold, TextXAlignment = Enum.TextXAlignment.Right,
+                TextColor3 = THEME.text, Text = "-",
             })
         end
         return rows
@@ -4191,9 +4198,9 @@ do (function()
     local gS = grid(cS, SUM_ROWS)
     local c24 = Card(secStats, "Past 24 Hours")
     local g24 = grid(c24, SUM_ROWS)
-    local cT = Card(secStats, "All Time (with script)")
+    local cT = Card(secStats, "All Time")
     local gT = grid(cT, SUM_ROWS)
-    local cAll = Card(secStats, "All Accounts (with script)")
+    local cAll = Card(secStats, "All Accounts")
     local gAll = grid(cAll, SUM_ROWS)
     -- every account's saved totals (stats_<UserId>.json), re-read every 30s; this account live
     local others, othersAt = blank(), -math.huge
@@ -4223,9 +4230,9 @@ do (function()
         for _, k in ipairs(KEYS) do out.gains[k] = (others.gains[k] or 0) + (mine.gains[k] or 0) end
         return out
     end
-    local cA = Card(secStats, "Time Training  (session / all)")
+    local cA = Card(secStats, "Time Training")
     local gA = grid(cA, KEYS)
-    local cN = Card(secStats, "Your Stats Now")
+    local cN = Card(secStats, "Stats Now")
     local gN = grid(cN, { "TP", "FS", "BT", "PP", "MS", "JF" })
     local function fill(g, t)
         g.Time.Text = dur(t.time)
@@ -4674,7 +4681,9 @@ do (function()
             if not stashed then
                 stashed = {}
                 for _, ch in ipairs(Lighting:GetChildren()) do
-                    if ch:IsA("Sky") and ch.Name ~= "SPTSSky" then
+                    -- the game's Atmosphere paints its own colour over the lower sky (the blue
+                    -- band), so it's put away with the old sky while ours is showing
+                    if (ch:IsA("Sky") and ch.Name ~= "SPTSSky") or ch:IsA("Atmosphere") then
                         table.insert(stashed, ch)
                         ch.Parent = nil
                     end
