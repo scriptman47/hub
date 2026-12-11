@@ -528,9 +528,11 @@ end
 ------------------------------------------------------------------------
 -- Tween travel (same stutter-tween as before)
 ------------------------------------------------------------------------
--- slider 6..20 (higher = slower), same mapping the old DiedTP slider used
-local function sliderDuration(v)
-    return 4 / (26 - v)
+-- Speed sliders (higher = slower) give a speed in studs per second, so long trips take longer
+-- instead of every trip taking the same fraction of a second (that's what got you kicked).
+-- 6 = 375 studs/s, 20 = 136, 40 = 71.
+local function sliderSpeed(v)
+    return 3000 / ((tonumber(v) or 6) + 2)
 end
 
 local function tweenTo(part, targetCFrame, duration)
@@ -550,14 +552,55 @@ local function tweenTo(part, targetCFrame, duration)
     return tw
 end
 
+-- Moves along a route instead of a straight line through the map: rise up, fly across, then
+-- come down on the spot (short trips go straight), facing the way it's going, with a short
+-- random wait before leaving and at each turn.
+local function routeTo(root, cf, speed)
+    local from, to = root.Position, cf.Position
+    local flat = Vector3.new(to.X - from.X, 0, to.Z - from.Z).Magnitude
+    local points = {}
+    if S.flyRoute ~= false and flat > 150 then
+        local cruise = math.max(from.Y, to.Y) + math.clamp(flat * 0.05, 40, 200)
+        table.insert(points, Vector3.new(from.X, cruise, from.Z))
+        table.insert(points, Vector3.new(to.X, cruise, to.Z))
+    end
+    table.insert(points, to)
+    local pos = from
+    local rnd = Random.new()
+    for i, p in ipairs(points) do
+        if not root.Parent then return end
+        local delta = p - pos
+        local flatDir = Vector3.new(delta.X, 0, delta.Z)
+        local goal
+        if i == #points then
+            goal = cf
+        elseif flatDir.Magnitude > 1 then
+            goal = CFrame.lookAt(p, p + flatDir)
+        else
+            goal = CFrame.new(p) * root.CFrame.Rotation
+        end
+        tweenTo(root, goal, math.max(0.15, delta.Magnitude / speed))
+        pos = p
+        if i < #points then task.wait(rnd:NextNumber(0.1, 0.35)) end
+    end
+end
+
+local function travelDelay()
+    local d = tonumber(S.travelDelay) or 0.8
+    if d > 0 then task.wait(d * Random.new():NextNumber(0.7, 1.3)) end
+end
+
 local travelling = false
 local function travelTo(cf, sliderValue)
     local root = getRoot()
     if not root or travelling then return false end
     travelling = true
+    travelDelay()
+    root = getRoot()
+    if not root then travelling = false; return false end
     Noclip.set("travel", true)
     root.Anchored = true
-    tweenTo(root, cf, sliderDuration(sliderValue))
+    routeTo(root, cf, sliderSpeed(sliderValue))
     if root.Parent then
         root.CFrame = cf
         root.AssemblyLinearVelocity = Vector3.zero
@@ -2108,14 +2151,12 @@ local function bindCharacter(character)
     if not (lastDeathCFrame and returnBack) then return end
     local snap = Loadout.atDeath
 
+    travelDelay()
+    if not rootPart.Parent then return end
     humanoid.PlatformStand = true
     rootPart.Anchored = true
-    task.wait(Random.new():NextNumber(0.1, 0.3))
     humanoid.Jump = true
-    local dur = sliderDuration(S.tpSpeed)
-    tweenTo(rootPart, lastDeathCFrame, dur)
-    task.wait(0.01)
-    tweenTo(rootPart, lastDeathCFrame, dur)
+    routeTo(rootPart, lastDeathCFrame, sliderSpeed(S.tpSpeed))
     rootPart.CFrame = lastDeathCFrame
     rootPart.Anchored = false
     humanoid.PlatformStand = false
@@ -2317,7 +2358,7 @@ local diedWeightLbl
 do (function()
     local c1 = Card(secDied, "Teleport on Death")
     Toggle(c1, { title = "Enabled", flag = "diedtp", callback = function(v) S.diedtp = v end })
-    Slider(c1, { title = "Speed (higher = slower)", min = 6, max = 20, default = 6, flag = "tpSpeed",
+    Slider(c1, { title = "Speed (higher = slower)", min = 6, max = 40, default = 12, flag = "tpSpeed",
         callback = function(v) S.tpSpeed = v end })
     Toggle(c1, { title = "Auto Invisible", flag = "autoInvis", callback = function(v) S.autoInvis = v end })
     Label(c1, { text = "Returns you to where you died", color = THEME.sub, size = 12 })
@@ -2355,7 +2396,7 @@ do (function()
             S.farmMode = v
             if v == "Tween" then Guide.clear() end
         end })
-    Slider(c2, { title = "Tween Speed (higher = slower)", min = 6, max = 20, default = 6, flag = "farmSpeed",
+    Slider(c2, { title = "Tween Speed (higher = slower)", min = 6, max = 40, default = 12, flag = "farmSpeed",
         callback = function(v) S.farmSpeed = v end })
 
     local c4b = Card(secFarm, "Body Toughness")
@@ -3294,6 +3335,15 @@ do (function()
         task.wait(1)
         rejoin()
     end)
+
+    local cT = Card(secSettings, "Travel")
+    Toggle(cT, { title = "Fly route (up, across, down)", default = true, flag = "flyRoute",
+        callback = function(v) S.flyRoute = v end })
+    Slider(cT, { title = "Wait before moving", min = 0, max = 30, step = 1, default = 8, flag = "travelDelayX10",
+        format = function(v) return string.format("%.1fs", v / 10) end,
+        callback = function(v) S.travelDelay = v / 10 end })
+    Label(cT, { text = "Used by Died TP and every autofarm. Speed\nsliders are studs/s: 6 = 375, 20 = 136, 40 = 71.",
+        color = THEME.sub, size = 10, wrap = true, height = 30 })
 
     local c3 = Card(secSettings, "Appearance")
     Cycle(c3, { title = "Theme", values = THEME_ORDER, default = "Midnight", flag = "theme",
