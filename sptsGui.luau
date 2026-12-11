@@ -4086,6 +4086,7 @@ do (function()
             end
         end
     end
+    Live.statsTotal = function() return saved.total end
     Live.onGain = function(key, delta)
         add("ticks", nil, 1)
         add("gains", key, delta)
@@ -4235,6 +4236,155 @@ do (function()
                     writefile(FILE, HttpService:JSONEncode(saved))
                 end)
             end
+        end
+    end)
+end)() end
+
+-- ===== Shared stats (you + your friend) =====
+-- Each account uploads its all-time totals to stats/board.txt in the GitHub repo every 15 min
+-- and reads everyone else's. The file is scrambled with your GitHub token, so on GitHub it's
+-- unreadable: no names, no user ids. In game only avatar icons are shown, never names.
+-- Setup (once per PC): put a GitHub token that can write to the repo in
+-- workspace/SPTSGui/github_token.txt (both of you use the same token).
+do (function()
+    local API = "https://api.github.com/repos/scriptman47/hub/contents/stats/board.txt"
+    local TOKEN_FILE = "SPTSGui/github_token.txt"
+    local req = request or http_request or (syn and syn.request) or (http and http.request)
+    local function token()
+        local ok, t = pcall(function() return isfile(TOKEN_FILE) and readfile(TOKEN_FILE) end)
+        t = ok and type(t) == "string" and string.gsub(t, "%s", "") or ""
+        return #t > 10 and t or nil
+    end
+    local B = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local function enc64(data)
+        return ((string.gsub(data, ".", function(x)
+            local r, b = "", string.byte(x)
+            for i = 8, 1, -1 do r = r .. (b % 2 ^ i - b % 2 ^ (i - 1) > 0 and "1" or "0") end
+            return r
+        end) .. "0000"):gsub("%d%d%d?%d?%d?%d?", function(x)
+            if #x < 6 then return "" end
+            local c = 0
+            for i = 1, 6 do c = c + (string.sub(x, i, i) == "1" and 2 ^ (6 - i) or 0) end
+            return string.sub(B, c + 1, c + 1)
+        end) .. ({ "", "==", "=" })[#data % 3 + 1])
+    end
+    local function dec64(data)
+        data = string.gsub(data, "[^" .. B .. "=]", "")
+        return (string.gsub(string.gsub(data, ".", function(x)
+            if x == "=" then return "" end
+            local r, f = "", (string.find(B, x, 1, true) - 1)
+            for i = 6, 1, -1 do r = r .. (f % 2 ^ i - f % 2 ^ (i - 1) > 0 and "1" or "0") end
+            return r
+        end), "%d%d%d?%d?%d?%d?%d?%d?", function(x)
+            if #x ~= 8 then return "" end
+            local c = 0
+            for i = 1, 8 do c = c + (string.sub(x, i, i) == "1" and 2 ^ (8 - i) or 0) end
+            return string.char(c)
+        end))
+    end
+    -- scramble / unscramble with a keystream made from the token (same function both ways)
+    local function crypt(str, key)
+        local h = 2166136261
+        for i = 1, #key do h = (bit32.bxor(h, string.byte(key, i)) * 16777619) % 4294967296 end
+        local out = table.create(#str)
+        for i = 1, #str do
+            h = (h * 1103515245 + 12345) % 2147483648
+            out[i] = string.char(bit32.bxor(string.byte(str, i), bit32.band(bit32.rshift(h, 16), 255)))
+        end
+        return table.concat(out)
+    end
+    local function call(method, tok, body)
+        local ok, r = pcall(req, {
+            Url = API, Method = method, Body = body and HttpService:JSONEncode(body) or nil,
+            Headers = { Authorization = "Bearer " .. tok, Accept = "application/vnd.github+json",
+                ["User-Agent"] = "spts-gui", ["Content-Type"] = "application/json" },
+        })
+        return ok and type(r) == "table" and r or nil
+    end
+    local function fetch(tok)
+        local r = call("GET", tok)
+        if not r then return nil, nil, "no response" end
+        if r.StatusCode == 404 then return { players = {} }, nil end
+        if r.StatusCode ~= 200 then return nil, nil, "HTTP " .. tostring(r.StatusCode) end
+        local ok, j = pcall(function() return HttpService:JSONDecode(r.Body) end)
+        if not ok then return nil, nil, "bad reply" end
+        local okD, board = pcall(function()
+            return HttpService:JSONDecode(crypt(dec64(dec64(j.content or "")), tok))
+        end)
+        if not okD or type(board) ~= "table" then board = { players = {} } end
+        board.players = type(board.players) == "table" and board.players or {}
+        return board, j.sha
+    end
+
+    local c = Card(secStats, "Everyone (shared)")
+    local rows = {}
+    for i = 1, 3 do
+        local f = itemBase(c, 34)
+        local icon = create("ImageLabel", { Position = UDim2.fromOffset(6, 3), Size = UDim2.fromOffset(28, 28),
+            BackgroundTransparency = 1, Image = "", Parent = f }, { corner(14) })
+        local t = text(f, { Position = UDim2.fromOffset(42, 0), Size = UDim2.new(1, -50, 1, 0), TextSize = 11, Text = "" })
+        rows[i] = { frame = f, icon = icon, text = t }
+    end
+    local status = Label(c, { text = "", color = THEME.sub, size = 10, wrap = true, height = 30 })
+
+    local function show(board)
+        local list = {}
+        local all = { time = 0, gained = 0 }
+        for id, p in pairs(board.players or {}) do
+            table.insert(list, { id = tonumber(id), p = p })
+            all.time = all.time + (tonumber(p.time) or 0)
+            all.gained = all.gained + (tonumber(p.gained) or 0)
+        end
+        table.sort(list, function(a, b) return (tonumber(a.p.time) or 0) > (tonumber(b.p.time) or 0) end)
+        for i, r in ipairs(rows) do
+            local e = list[i]
+            r.frame.Visible = e ~= nil
+            if e then
+                r.icon.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(e.id) .. "&w=48&h=48"
+                r.text.Text = string.format("+%s stats  |  %s  |  %s ticks", formatNum(tonumber(e.p.gained) or 0),
+                    Farm.duration(tonumber(e.p.time) or 0), formatNum(tonumber(e.p.ticks) or 0))
+            end
+        end
+        status:Set(string.format("Everyone: +%s stats in %s\n%d accounts, synced %s", formatNum(all.gained),
+            Farm.duration(all.time), #list, os.date("%H:%M")))
+    end
+
+    task.spawn(function()
+        task.wait(20)
+        while not S.Unloaded do
+            local tok = token()
+            if not req then
+                status:Set("Executor has no request() - can't sync")
+            elseif not tok then
+                status:Set("Put a GitHub token in\nworkspace/SPTSGui/github_token.txt")
+            else
+                -- read, put our own entry in, write back (retry once if someone else wrote meanwhile)
+                for _ = 1, 2 do
+                    local board, sha, err = fetch(tok)
+                    if not board then status:Set("Sync failed: " .. tostring(err)) break end
+                    local t = Live.statsTotal and Live.statsTotal()
+                    if t then
+                        local gained = 0
+                        for _, v in pairs(t.gains or {}) do gained = gained + (tonumber(v) or 0) end
+                        board.players[tostring(player.UserId)] = {
+                            time = t.time, ticks = t.ticks, tokens = t.tokens, gained = gained, at = os.time(),
+                        }
+                    end
+                    local file = enc64(crypt(HttpService:JSONEncode(board), tok))
+                    local r = call("PUT", tok, { message = "update", content = enc64(file), sha = sha })
+                    if r and (r.StatusCode == 200 or r.StatusCode == 201) then
+                        show(board)
+                        break
+                    elseif r and r.StatusCode == 409 then
+                        task.wait(3) -- someone else just wrote it: read again
+                    else
+                        status:Set("Upload failed: HTTP " .. tostring(r and r.StatusCode))
+                        show(board)
+                        break
+                    end
+                end
+            end
+            task.wait(900)
         end
     end)
 end)() end
