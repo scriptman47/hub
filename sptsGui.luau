@@ -132,7 +132,7 @@ local S = {
     -- npc
     npcArea = nil, npcMode = "Melee", keyC = false, keyR = true, keyF = false, rspam = false, stayInvis = true,
     useDumbbell = true, useChains = true, retreatHp = 35, deathFactor = 1,
-    antiAfk = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true, restoreLoadout = true,
+    antiAfk = true, autoRejoin = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true, restoreLoadout = true,
     flyMeditate = true, questMain = false, questDaily = false, questWeekly = false, questBusy = false, questTrain = false,
     shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
     openPack = 1, openAmount = 1, keepShards = "Off", skPunch = true, skBullet = true,
@@ -3227,6 +3227,52 @@ do (function()
         callback = function(v) S.returnSpot = v end })
     Label(c4, { text = "Uses the Died TP speed. Skipped if a farm\nis running (it moves you itself).", color = THEME.sub,
         size = 10, wrap = true })
+
+    -- Rejoin the same server. Sometimes joining leaves you with only the sky (no map, no game
+    -- menus) and a rejoin fixes it, so it can also do that by itself.
+    local function rejoin()
+        pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, player) end)
+    end
+    local cR = Card(secSettings, "Rejoin")
+    Button(cR, { title = "Rejoin this server", sub = "Same server, script reloads after", callback = rejoin })
+    Toggle(cR, { title = "Auto-rejoin if the map doesn't load", default = true, flag = "autoRejoin",
+        callback = function(v) S.autoRejoin = v end })
+    Label(cR, { text = "Rejoins when your character or the game's\nmenus are still missing 35s after joining.", color = THEME.sub,
+        size = 10, wrap = true })
+    task.spawn(function()
+        local REJOIN_FILE = CFG_DIR .. "/autorejoin_" .. player.UserId .. ".txt"
+        local t0 = os.clock()
+        while os.clock() - t0 < 25 do
+            task.wait(1)
+            if S.Unloaded then return end
+        end
+        local function loaded()
+            local char = player.Character
+            local root = char and char:FindFirstChild("HumanoidRootPart")
+            local pg = player:FindFirstChild("PlayerGui")
+            local sg = pg and pg:FindFirstChild("ScreenGui")
+            return root ~= nil and sg ~= nil and sg.Enabled
+        end
+        -- must stay missing for another 10s (so a respawn at the wrong moment doesn't count)
+        for _ = 1, 10 do
+            if loaded() or S.autoRejoin == false or S.Unloaded then return end
+            task.wait(1)
+        end
+        if loaded() then return end
+        -- don't loop: at most one automatic rejoin every 2 minutes
+        if canFS then
+            local ok, last = pcall(readfile, REJOIN_FILE)
+            if ok and tonumber(last) and os.time() - tonumber(last) < 120 then
+                UI.log("[rejoin] map didn't load, but already auto-rejoined recently")
+                return
+            end
+            pcall(writefile, REJOIN_FILE, tostring(os.time()))
+        end
+        UI.log("[rejoin] character / menus missing after 25s, rejoining")
+        UI.notify("Map didn't load - rejoining")
+        task.wait(1)
+        rejoin()
+    end)
 
     local c3 = Card(secSettings, "Appearance")
     Cycle(c3, { title = "Theme", values = THEME_ORDER, default = "Midnight", flag = "theme",
