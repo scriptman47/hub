@@ -45,7 +45,31 @@ end
 
 -- The server tells us directly when invisibility starts/ends and when shards change
 -- (seen in the remote log), which is more reliable than reading parts or menu text.
-local Live = { invisible = nil, shards = nil, fsWeight = 0, btWeightValue = 0, moveWeight = nil, auraToggles = 0 }
+local Live = { invisible = nil, shards = nil, fsWeight = 0, btWeightValue = 0, moveWeight = nil, auraToggles = 0,
+    samples = {} }
+-- Rate tracking for the time-to-goal estimate. Every training tick the server sends
+-- "<stat>_Gained_Handler" with your new total, so per tick gain = difference between two
+-- ticks and tick length = time between them (the wiki's gain-per-tick x ticks formula, but
+-- with the real numbers, so presences, passes and things the wiki doesn't list are included).
+function Live.push(key, value)
+    local list = Live.samples[key]
+    if not list then list = {}; Live.samples[key] = list end
+    local now = os.clock()
+    local last = list[#list]
+    if last and value < last[2] then table.clear(list) end -- reset / rebirth: start over
+    table.insert(list, { now, value })
+    while #list > 2 and now - list[1][1] > 90 do table.remove(list, 1) end
+end
+-- returns gain per second, gain per tick, seconds per tick (nil until there are 2 ticks)
+function Live.rate(key)
+    local list = Live.samples[key]
+    if not list or #list < 2 then return nil end
+    local a, b = list[1], list[#list]
+    local dt = b[1] - a[1]
+    if dt <= 0 or os.clock() - b[1] > 30 then return nil end -- stale: not training it now
+    local ticks = #list - 1
+    return (b[2] - a[2]) / dt, (b[2] - a[2]) / ticks, dt / ticks
+end
 -- Conceal/Reveal Aura has no "state" message from the server, so count the toggles sent this
 -- life (yours and the script's): an odd count means the aura is hidden.
 -- Only the game's own presses are watched (checkcaller skips calls made by executor scripts),
@@ -83,6 +107,9 @@ Remote.OnClientEvent:Connect(function(msg)
         Live.btWeightValue = tonumber(msg[2]) or 0       -- chain's BT requirement, 0 = none
     elseif name == "EquipWeight_Handler" then
         Live.moveWeight = tonumber(msg[2])               -- movement weight number
+    elseif type(name) == "string" and string.match(name, "^%u%u_Gained_Handler$") then
+        local total = tonumber(msg[2])                   -- your new total after this tick
+        if total then Live.push(string.sub(name, 1, 2), total) end
     end
 end)
 
@@ -1118,9 +1145,16 @@ formatFull = function(n)
 end
 do (function()
     local lbl = text(infoBar, {
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(180, 26),
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0), Size = UDim2.fromOffset(300, 26),
         TextXAlignment = Enum.TextXAlignment.Right, TextSize = 11, TextColor3 = THEME.sub, Text = "",
     })
+    lbl.TextScaled = false
+    lbl.TextYAlignment = Enum.TextYAlignment.Center
+    -- 1-3 lines: shrink the text so it always fits the bar
+    lbl:GetPropertyChangedSignal("Text"):Connect(function()
+        local n = select(2, string.gsub(lbl.Text, "\n", "")) + 1
+        lbl.TextSize = n >= 3 and 8 or (n == 2 and 10 or 11)
+    end)
     farmNextLbl = { Set = function(_, t) lbl.Text = t end }
 end)() end
 
@@ -1798,6 +1832,76 @@ end
 ------------------------------------------------------------------------
 local lastDeathCFrame = nil
 local Farm = { area = nil, arrived = false, meditating = false, status = "Off" }
+
+-- Next upgrade for the stat you're farming: next pool/area, dumbbell, chain or weight.
+-- Returns threshold, name (or nil when there's nothing left above you).
+function Farm.nextGoal(key, value)
+    local bestReq, bestName
+    local function consider(req, name)
+        if req and req > value and (not bestReq or req < bestReq) then bestReq, bestName = req, name end
+    end
+    local margin = 1
+    if key == "BT" and (S.deathFactor or 1) > 1 then margin = 1 / S.deathFactor end
+    if TRAINING_BY_KEY[key] then
+        for _, a in ipairs(TRAINING_BY_KEY[key].areas) do
+            if a.req then consider(a.req * margin, a.name) end
+        end
+    end
+    if key == "FS" and S.useDumbbell then
+        for i, req in ipairs(DUMBBELLS) do consider(req, "Dumbbell " .. i) end
+    elseif key == "BT" and S.useChains then
+        for c, reqs in ipairs(CHAINS) do
+            for i, req in ipairs(reqs) do
+                local area = TRAINING_BY_KEY.BT.areas[i]
+                consider(req, "Chain " .. c .. (area and (" at " .. area.name) or ""))
+            end
+        end
+    elseif key == "MS" or key == "JF" then
+        for i, w in ipairs(WEIGHTS) do consider(w[key == "MS" and 1 or 2], "Weight " .. i) end
+    end
+    return bestReq, bestName
+end
+
+function Farm.duration(sec)
+    if not sec or sec ~= sec or sec == math.huge then return "?" end
+    if sec < 60 then return "<1m" end
+    local m = math.floor(sec / 60)
+    if m < 60 then return m .. "m" end
+    local h = math.floor(m / 60)
+    if h < 48 then return string.format("%dh %02dm", h, m % 60) end
+    return string.format("%dd %dh", math.floor(h / 24), h % 24)
+end
+
+-- Token income: measured from your token count, or the wiki's base 500 per minute until
+-- there's enough data (no tokens in the Safe Zone).
+function Farm.tokensFor(sec)
+    local perSec = Live.rate("TK")
+    if not perSec or perSec <= 0 then perSec = 500 / 60 end
+    return perSec * sec
+end
+
+-- Text for the bottom bar: "Dumbbell 4 in 2h 05m (+65K tokens)"
+function Farm.etaText(key, value, questStat, questMax)
+    if not key or key == "FSBT" or not value then return nil end
+    local perSec, perTick, tickSec = Live.rate(key)
+    local lines = {}
+    local function add(req, name)
+        if not req then return end
+        if not perSec or perSec <= 0 then
+            table.insert(lines, string.format("%s at %s (measuring...)", name, formatNum(req)))
+            return
+        end
+        local sec = (req - value) / perSec
+        table.insert(lines, string.format("%s in %s (+%s tokens)", name, Farm.duration(sec), formatNum(Farm.tokensFor(sec))))
+    end
+    if questStat and STAT_KEY_BY_NAME[questStat] == key and questMax then add(questMax, "Quest") end
+    add(Farm.nextGoal(key, value))
+    if #lines == 0 then return nil end
+    if perTick then
+        table.insert(lines, string.format("+%s / tick, %.1fs per tick", formatNum(perTick), tickSec))
+    end
+    return table.concat(lines, "\n")
+end
 
 -- Loadout = what you had before dying: equipped tools, dumbbell / chain / movement weight,
 -- meditating, flying. It's sampled continuously while alive and frozen at the moment you die.
@@ -3390,7 +3494,7 @@ local function mainQuestStat()
     local sg = pg and pg:FindFirstChild("ScreenGui")
     local qf = sg and sg:FindFirstChild("MainQuestFrame")
     if not qf then return nil end
-    local fallback
+    local fallback, fallbackMax
     for _, f in ipairs(qf:GetChildren()) do
         if string.match(f.Name, "^MaxFrame%d+$") then
             local q, prog = f:FindFirstChild("QuestTxt"), f:FindFirstChild("ProgTxt")
@@ -3401,15 +3505,15 @@ local function mainQuestStat()
                     for _, stat in ipairs(QUEST_STATS) do
                         if string.find(q.Text, stat, 1, true) then
                             -- pages still at 0 can be leftovers, so prefer ones already in progress
-                            if cur > 0 then return stat end
-                            fallback = fallback or stat
+                            if cur > 0 then return stat, max end
+                            if not fallback then fallback, fallbackMax = stat, max end
                         end
                     end
                 end
             end
         end
     end
-    return fallback
+    return fallback, fallbackMax
 end
 UI.mainQuestStat = mainQuestStat
 local function hasTool(name)
@@ -3540,6 +3644,7 @@ task.spawn(function()
                 if q then statName = q end
             end
             local key = STAT_KEY_BY_NAME[statName]
+            Farm.trainKey = key
             local value = readStat(key == "FSBT" and "BT" or key)
             local root = getRoot()
             if not value then
@@ -3644,6 +3749,7 @@ task.spawn(function()
             end
         else
             Farm.status = "Off"
+            Farm.trainKey = nil
         end
         task.wait(waitTime)
     end
@@ -4216,9 +4322,29 @@ task.spawn(function()
         if diedWeightLbl then
             diedWeightLbl:Set("Now: " .. Loadout.describe(Loadout.current))
         end
+        pcall(function()
+            local d = plrData()
+            local tk = d and tonumber(d.Token)
+            if tk then
+                local list = Live.samples.TK
+                local last = list and list[#list]
+                -- only add a point when it changes, so the rate isn't flattened between payouts
+                if not last or last[2] ~= tk or os.clock() - last[1] > 20 then Live.push("TK", tk) end
+            end
+        end)
         local fkey = STAT_KEY_BY_NAME[S.farmStat]
-        local nxt = stats[fkey] and nextArea(fkey, stats[fkey])
-        farmNextLbl:Set(nxt and string.format("Next: %s at %s", nxt.name, formatNum(nxt.req)) or "")
+        local eta
+        if Farm.trainKey and S.farmOn then
+            local qStat, qMax
+            if S.questTrain and UI.mainQuestStat then qStat, qMax = UI.mainQuestStat() end
+            eta = Farm.etaText(Farm.trainKey, stats[Farm.trainKey], qStat, qMax)
+        end
+        if eta then
+            farmNextLbl:Set(eta)
+        else
+            local nxt = stats[fkey] and nextArea(fkey, stats[fkey])
+            farmNextLbl:Set(nxt and string.format("Next: %s at %s", nxt.name, formatNum(nxt.req)) or "")
+        end
         farmStatusLbl:Set("Status: " .. Farm.status)
         if UI.questGoalLbl and UI.mainQuestStat then
             local q = UI.mainQuestStat()
