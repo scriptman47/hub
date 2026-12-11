@@ -3280,9 +3280,11 @@ do (function()
                 -- kept very thin: the map is huge and you often see it from far up, where a normal
                 -- density turns into a solid wall of fog. This is just enough to tint the horizon.
                 a.Color, a.Decay, a.Glare = p.atmo[1], p.atmo[2], p.atmo[4]
-                a.Density = math.min(0.06, p.atmo[3] * 0.15)
-                a.Haze = p.atmo[5] * 0.25
-                a.Offset = 0
+                -- Density fogs up the map, Haze colours the sky itself: keep density low and
+                -- haze high so the sky (what you mostly see from up high) takes the colour.
+                a.Density = math.min(0.05, p.atmo[3] * 0.12)
+                a.Haze = math.clamp(p.atmo[5] * 1.5, 1.5, 3)
+                a.Offset = 0.25
                 a.Parent = Lighting
             end
             local cc = Instance.new("ColorCorrectionEffect")
