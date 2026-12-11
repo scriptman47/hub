@@ -4699,7 +4699,10 @@ end
 
 local function configJson()
     local data = {}
-    for k, h in pairs(Flags) do data[k] = h:Get() end
+    for k, h in pairs(Flags) do
+        local ok, v = pcall(function() return h:Get() end)
+        if ok then data[k] = v end
+    end
     return HttpService:JSONEncode(data)
 end
 
@@ -5012,8 +5015,10 @@ do (function()
     -- autoload first, THEN start autosaving, so the defaults never overwrite your saved settings
     task.defer(function()
         if autoOn then
-            local loaded = loadConfig(true)
-            if loaded then UI.notify("Loaded settings for " .. player.Name) end
+            -- an error in here used to kill this thread, so nothing autosaved after it
+            local okL, loaded = pcall(loadConfig, true)
+            if not okL then UI.log("[config] load error: " .. tostring(loaded)) end
+            if okL and loaded then UI.notify("Loaded settings for " .. player.Name) end
         end
         task.wait(1)
         lastSavedJson = configJson()
