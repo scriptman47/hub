@@ -3198,28 +3198,28 @@ do (function()
         local RGB3 = Color3.fromRGB
         local SKIES = {
             { name = "Clear Day", top = RGB3(70, 140, 255), bottom = RGB3(185, 218, 255), clock = 12.5, sun = true,
-              atmo = { RGB3(199, 220, 255), RGB3(106, 112, 125), 0.25, 0, 0.5 }, tint = RGB3(250, 252, 255), stars = 0,
+              atmo = { RGB3(199, 220, 255), RGB3(106, 112, 125), 0.25, 0, 0.5 }, tint = RGB3(235, 245, 255), stars = 0,
               amb = RGB3(120, 130, 145), out = RGB3(150, 160, 180), bright = 3, shift = RGB3(255, 248, 230), sat = 0.15, contrast = 0.05 },
             { name = "Dawn", top = RGB3(110, 150, 225), bottom = RGB3(255, 196, 165), clock = 6.3, sun = true,
-              atmo = { RGB3(255, 205, 180), RGB3(120, 100, 140), 0.32, 0.4, 1.2 }, tint = RGB3(255, 215, 195), stars = 500,
+              atmo = { RGB3(255, 205, 180), RGB3(120, 100, 140), 0.32, 0.4, 1.2 }, tint = RGB3(255, 190, 170), stars = 500,
               amb = RGB3(120, 95, 110), out = RGB3(190, 140, 140), bright = 2, shift = RGB3(255, 170, 130), sat = 0.1 },
             { name = "Sunset", top = RGB3(60, 40, 120), bottom = RGB3(255, 140, 70), clock = 17.8, sun = true,
-              atmo = { RGB3(255, 170, 120), RGB3(110, 60, 90), 0.38, 0.6, 1.6 }, tint = RGB3(255, 195, 155), stars = 800,
+              atmo = { RGB3(255, 170, 120), RGB3(110, 60, 90), 0.38, 0.6, 1.6 }, tint = RGB3(255, 165, 110), stars = 800,
               amb = RGB3(110, 70, 80), out = RGB3(200, 120, 90), bright = 2, shift = RGB3(255, 130, 70), sat = 0.2, contrast = 0.08 },
             { name = "Night", top = RGB3(6, 10, 30), bottom = RGB3(30, 42, 85), clock = 0, moon = true,
-              atmo = { RGB3(40, 52, 95), RGB3(20, 25, 50), 0.35, 0, 1 }, tint = RGB3(170, 185, 255), stars = 5000,
+              atmo = { RGB3(40, 52, 95), RGB3(20, 25, 50), 0.35, 0, 1 }, tint = RGB3(120, 140, 230), stars = 5000,
               amb = RGB3(45, 55, 95), out = RGB3(70, 85, 140), bright = 1, shift = RGB3(140, 160, 255), sat = -0.15 },
             { name = "Neon", top = RGB3(40, 0, 85), bottom = RGB3(0, 200, 255), clock = 21, moon = true,
-              atmo = { RGB3(130, 70, 255), RGB3(0, 160, 255), 0.4, 1, 1 }, tint = RGB3(215, 180, 255), stars = 3000,
+              atmo = { RGB3(130, 70, 255), RGB3(0, 160, 255), 0.4, 1, 1 }, tint = RGB3(210, 120, 255), stars = 3000,
               amb = RGB3(90, 40, 140), out = RGB3(60, 120, 220), bright = 1.5, shift = RGB3(255, 60, 220), sat = 0.5, contrast = 0.1 },
             { name = "Blood Moon", top = RGB3(25, 0, 5), bottom = RGB3(125, 10, 22), clock = 0, moon = true,
-              atmo = { RGB3(150, 20, 30), RGB3(60, 0, 10), 0.45, 0.3, 1 }, tint = RGB3(255, 150, 150), stars = 2000,
+              atmo = { RGB3(150, 20, 30), RGB3(60, 0, 10), 0.45, 0.3, 1 }, tint = RGB3(255, 130, 130), stars = 2000,
               amb = RGB3(110, 20, 25), out = RGB3(150, 30, 35), bright = 1, shift = RGB3(255, 40, 40), contrast = 0.1 },
             { name = "Overcast", top = RGB3(140, 145, 155), bottom = RGB3(192, 196, 202), clock = 13,
-              atmo = { RGB3(200, 200, 205), RGB3(150, 150, 155), 0.5, 0, 2 }, tint = RGB3(225, 230, 235), stars = 0,
+              atmo = { RGB3(200, 200, 205), RGB3(150, 150, 155), 0.5, 0, 2 }, tint = RGB3(205, 212, 220), stars = 0,
               amb = RGB3(120, 122, 128), out = RGB3(130, 132, 138), bright = 1, sat = -0.45, contrast = -0.05 },
             { name = "Void", top = RGB3(0, 0, 0), bottom = RGB3(16, 0, 26), clock = 0,
-              atmo = { RGB3(20, 0, 32), RGB3(0, 0, 0), 0.6, 0, 0 }, tint = RGB3(200, 175, 255), stars = 0,
+              atmo = { RGB3(20, 0, 32), RGB3(0, 0, 0), 0.6, 0, 0 }, tint = RGB3(150, 120, 210), stars = 0,
               amb = RGB3(45, 25, 70), out = RGB3(60, 35, 90), bright = 0.5, sat = -0.2, contrast = 0.2 },
         }
         local CUSTOM_SKIES = {
@@ -3282,9 +3282,11 @@ do (function()
                 a.Color, a.Decay, a.Glare = p.atmo[1], p.atmo[2], p.atmo[4]
                 -- Density fogs up the map, Haze colours the sky itself: keep density low and
                 -- haze high so the sky (what you mostly see from up high) takes the colour.
-                a.Density = math.min(0.05, p.atmo[3] * 0.12)
-                a.Haze = math.clamp(p.atmo[5] * 1.5, 1.5, 3)
-                a.Offset = 0.25
+                -- From high up any real fog or haze turns the whole screen one colour, so the
+                -- atmosphere is nearly off; the colour comes from the screen tint below instead.
+                a.Density = 0.01
+                a.Haze = 0
+                a.Offset = 0
                 a.Parent = Lighting
             end
             local cc = Instance.new("ColorCorrectionEffect")
