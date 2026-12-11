@@ -1185,10 +1185,20 @@ function UI.layout()
     local screenW = strip.AbsoluteSize.X
     if screenW < 10 then screenW = workspace.CurrentCamera.ViewportSize.X * 0.72 end
     local range = math.ceil((screenW / 2) / CARD_GAP) + 1
+    local n = #UI.cards
     for i, c in ipairs(UI.cards) do
+        -- the cards are a loop: past Settings comes Died TP again, so take the shortest way round
         local off = i - UI.index
+        if off > n / 2 then off = off - n elseif off < -n / 2 then off = off + n end
         local a = math.abs(off)
         local goalPos = UDim2.new(0.5, off * CARD_GAP, 0.5, 0)
+        -- a card that just wrapped to the other side jumps there instead of sliding across
+        local wrapped = c.lastOff ~= nil and math.abs(off - c.lastOff) > n / 2
+        c.lastOff = off
+        if wrapped and c.frame.Visible then
+            local side = off >= 0 and 1 or -1
+            c.frame.Position = UDim2.new(0.5, (off + side) * CARD_GAP, 0.5, 0)
+        end
         if a <= range then
             c.outOfRange = false
             if not c.frame.Visible then
@@ -1210,6 +1220,7 @@ function UI.layout()
             })
         elseif c.frame.Visible then
             c.outOfRange = true
+            if wrapped then c.frame.Visible = false end
             tw(c.frame, 0.3, { Position = goalPos })
             task.delay(0.3, function()
                 if c.outOfRange then c.frame.Visible = false end
@@ -1227,7 +1238,8 @@ end
 
 function UI.go(delta)
     if #UI.cards == 0 then return end
-    local n = math.clamp(UI.index + delta, 1, #UI.cards)
+    -- wraps around: left of the first card is the last one (Settings), and back again
+    local n = (UI.index - 1 + delta) % #UI.cards + 1
     if n ~= UI.index then
         UI.index = n
         UI.layout()
