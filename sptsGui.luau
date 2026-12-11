@@ -4473,6 +4473,15 @@ do (function()
     end
     function UI.toggleViewer(open)
         popupOpen = open
+        if open and not Live.board and Live.readBoard and not Live.boardTried then
+            Live.boardTried = true
+            -- not read yet (just joined): read it first, then open
+            task.spawn(function()
+                pcall(Live.readBoard)
+                if popupOpen then UI.toggleViewer(true) end
+            end)
+            return
+        end
         if open then
             local n = fillPopup()
             popup.Visible = true
@@ -4487,6 +4496,15 @@ do (function()
     end
     Live.infoAvatar.MouseButton1Click:Connect(function() UI.toggleViewer(not popupOpen) end)
 
+    -- read the board straight away so the icons are there right after joining
+    -- (uploading our own numbers waits a bit, until the stats have loaded)
+    function Live.readBoard()
+        local tok = token()
+        if not (req and tok) then return end
+        local board = fetch(tok)
+        if board then Live.board = board end
+    end
+    task.spawn(function() task.wait(2); pcall(Live.readBoard) end)
     task.spawn(function()
         task.wait(20)
         while not S.Unloaded do
