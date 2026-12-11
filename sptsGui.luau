@@ -357,8 +357,9 @@ local TRAINING = {
                     fakes = { { pos = V3(-2047, 712, -1880), size = V3(120, 1, 112), color = Color3.fromRGB(255, 150, 30),
                                 tip = Color3.fromRGB(255, 235, 120), transparency = 0.15, flames = 0 } } },
           -- card: side view from behind the volcano (town off to the side); focused: straight down on the top
-          view = { yaw = math.rad(-135), pitch = math.rad(14), spin = false },
-          focus = { pitch = math.rad(82), distScale = 0.28 } },
+          view = { yaw = math.rad(-135), pitch = math.rad(32), spin = false,
+                   center = V3(-2030, 680, -1860), distScale = 0.55 },
+          focus = { pitch = math.rad(80), distScale = 0.5 } },
         { name = "Hellfire Pit", req = 1e9,  mult = "x2,000", zone = C .. "BodyToughness.GreenFirePart",
           warn = W .. "BodyToughness.GreenFirePart", pos = V3(-248, 287, 984),
           esp = W .. "BodyToughness.GreenFirePart", thumb = { W .. "BodyToughness.GreenFirePart",
@@ -1957,6 +1958,9 @@ local function Showcase(section, o)
                 sp.yaw, sp.pitch = o.view.yaw or sp.yaw, o.view.pitch or sp.pitch
                 sp.noSpin = o.view.spin == false
                 sp.homeYaw, sp.homePitch = sp.yaw, sp.pitch
+                -- frame the interesting part (the volcano's top), not the whole model
+                if o.view.center then sp.center = o.view.center + sp.offset; sp.homeCenter = sp.center end
+                if o.view.distScale then sp.dist = sp.dist * o.view.distScale; sp.homeDist = sp.dist end
                 updateSpinCam(sp)
             end
         end
