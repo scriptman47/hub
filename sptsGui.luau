@@ -4716,7 +4716,8 @@ do (function()
     end
     local function call(method, tok, body)
         local ok, r = pcall(req, {
-            Url = API, Method = method, Body = body and HttpService:JSONEncode(body) or nil,
+            -- a fresh read every time (GitHub may hand back a cached copy otherwise)
+            Url = method == "GET" and (API .. "?t=" .. os.time() .. math.random(1000, 9999)) or API, Method = method, Body = body and HttpService:JSONEncode(body) or nil,
             Headers = { Authorization = "Bearer " .. tok, Accept = "application/vnd.github+json",
                 ["User-Agent"] = "spts-gui", ["Content-Type"] = "application/json" },
         })
@@ -4833,7 +4834,9 @@ do (function()
             local tok = token()
             if req and tok then
                 -- read, put our own entry in, write back (retry once if someone else wrote meanwhile)
-                for _ = 1, 2 do
+                -- several accounts write the same file: if someone else wrote it in between,
+                    -- read it again and retry (up to 6 times) so nobody's entry gets lost
+                for attempt = 1, 6 do
                     local board, sha, err = fetch(tok)
                     if not board then UI.log("[shared] sync failed: " .. tostring(err)) break end
                     local t = Live.statsTotal and Live.statsTotal()
@@ -4853,8 +4856,9 @@ do (function()
                     if r and (r.StatusCode == 200 or r.StatusCode == 201) then
                         Live.board = board
                         break
-                    elseif r and r.StatusCode == 409 then
-                        task.wait(3) -- someone else just wrote it: read again
+                    elseif r and (r.StatusCode == 409 or r.StatusCode == 422) then
+                        if attempt == 6 then UI.log("[shared] gave up after 6 write clashes") end
+                        task.wait(2 + math.random() * 4) -- someone else just wrote it: read again
                     else
                         UI.log("[shared] upload failed: HTTP " .. tostring(r and r.StatusCode) .. " "
                             .. string.sub(tostring(r and r.Body or ""), 1, 160))
@@ -4863,7 +4867,7 @@ do (function()
                     end
                 end
             end
-            task.wait(600)
+            task.wait(570 + math.random(0, 60)) -- spread out so accounts don't all write at once
         end
     end)
 end)() end
