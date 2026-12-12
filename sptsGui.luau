@@ -160,7 +160,7 @@ local S = {
     antiAfk = true, autoRejoin = true, reloadOnRejoin = true, farmInvis = true, returnSpot = true, restoreLoadout = true,
     flyMeditate = true, questMain = false, questDaily = false, questWeekly = false, questBusy = false, questTrain = false,
     shardGoal = "Off", presenceGoal = "Off", autoOpen = false, hunt = false,
-    openPack = 1, openAmount = 1, keepShards = "Off", skPunch = true, skBullet = true,
+    openPack = 1, openAmount = 1, keepShards = "Off", skPunch = false, skBullet = true,
     claimCollection = false, claimIndex = false, equipBest = false,
 }
 
@@ -3123,7 +3123,7 @@ local function bindCharacter(character)
     humanoid.PlatformStand = false
 
     if S.autoInvis then fire("Skill_Invisible") end
-    if S.restoreLoadout ~= false then restoreLoadout(character, snap) end
+    restoreLoadout(character, snap)
 end
 
 ------------------------------------------------------------------------
@@ -3322,7 +3322,8 @@ do (function()
     Slider(c1, { title = "Speed (higher = slower)", min = 6, max = 20, default = 20, flag = "tpSpeed",
         callback = function(v) S.tpSpeed = v end })
     Toggle(c1, { title = "Auto Invisible", flag = "autoInvis", callback = function(v) S.autoInvis = v end })
-    Label(c1, { text = "Returns you to where you died", color = THEME.sub, size = 12 })
+    -- what you had (tools, weights, meditating, flying) always comes back after you respawn
+    diedWeightLbl = Label(c1, { text = "", color = THEME.sub, size = 10, wrap = true, height = 30 })
 
     local cA = Card(secDied, "After Dying")
     Slider(cA, { title = "Wait after respawn", min = 3, max = 30, default = 8, flag = "respawnWait",
@@ -3334,12 +3335,6 @@ do (function()
     Label(cA, { text = "Used by Died TP and the autofarms. Waits up\nto 90s for them to move 150 studs away.",
         color = THEME.sub, size = 10, wrap = true, height = 30 })
 
-    local c2 = Card(secDied, "Respawn Loadout")
-    Toggle(c2, { title = "Restore what I had", default = true, flag = "restoreLoadout",
-        callback = function(v) S.restoreLoadout = v end })
-    diedWeightLbl = Label(c2, { text = "", color = THEME.sub, size = 10, wrap = true, height = 44 })
-    Label(c2, { text = "Tools, dumbbell / chain / weight number,\nmeditating and flying are put back after\nyou respawn (also built into the autofarms).",
-        color = THEME.sub, size = 10, wrap = true, height = 44 })
 
     local c4 = Card(secDied, "Passive Training")
     Toggle(c4, { title = "Jump Power", default = true, flag = "OptJP", callback = function(v) S.jp = v end })
@@ -3366,13 +3361,29 @@ do (function()
             if S.farmStat ~= v then Live.cancelTravel() end -- go to the new spot straight away
             S.farmStat = v
         end })
-    Cycle(c2, { title = "Travel", values = { "Tween", "Guide" }, default = "Tween", flag = "farmMode",
+    Toggle(c2, { title = "Train for main quest first", flag = "questTrain", callback = function(v) S.questTrain = v end })
+    farmStatusLbl = Label(c2, { text = "Status: Off", color = THEME.sub, size = 11, wrap = true })
+
+    local c3 = Card(secFarm, "Autofarm Options")
+    Toggle(c3, { title = "Auto Use Training Tool", default = true, flag = "farmTrain",
+        callback = function(v) S.farmTrain = v end })
+    -- needs flight (Sath quest 9, 10k JF): PP meditates while flying; in BT pools (until chains)
+    -- it flies in the pool and meditates too
+    Toggle(c3, { title = "Fly & meditate while training", default = true, flag = "flyMeditate",
+        callback = function(v) S.flyMeditate = v end })
+    Toggle(c3, { title = "Stay Invisible", default = true, flag = "farmInvis", callback = function(v) S.farmInvis = v end })
+    UI.questGoalLbl = Label(c3, { text = "", color = THEME.sub, size = 11 })
+
+    local cTr = Card(secFarm, "Farm Travel")
+    Cycle(cTr, { title = "Travel", values = { "Tween", "Guide" }, default = "Tween", flag = "farmMode",
         callback = function(v)
             S.farmMode = v
             if v == "Tween" then Guide.clear() end
         end })
-    Slider(c2, { title = "Tween Speed (higher = slower)", min = 6, max = 20, default = 20, flag = "farmSpeed",
+    Slider(cTr, { title = "Tween Speed (higher = slower)", min = 6, max = 20, default = 20, flag = "farmSpeed",
         callback = function(v) S.farmSpeed = v end })
+
+    Button(cTr, { title = "Clear Guide Arrow", callback = function() Guide.clear() end })
 
     local c4b = Card(secFarm, "Body Toughness")
     -- one control: 1x = stay alive, anything above = death train with pools up to that many
@@ -3386,25 +3397,6 @@ do (function()
     Slider(c4b, { title = "Stop death training once alive", min = 0, max = 1440, step = 30, default = 60, flag = "aliveGuard",
         format = function(v) return v <= 0 and "never" or (v < 60 and v .. "m" or string.format("%gh", v / 60)) end,
         callback = function(v) S.aliveGuard = v end })
-
-    local c5b = Card(secFarm, "Main Quest Goal")
-    Toggle(c5b, { title = "Train for main quest", flag = "questTrain", callback = function(v) S.questTrain = v end })
-    UI.questGoalLbl = Label(c5b, { text = "", color = THEME.sub, size = 11 })
-    Label(c5b, { text = "While on (with Stat Autofarm enabled), it trains\nwhatever stat the main quest still needs, then\ngoes back to your chosen Stat when it's done.",
-        color = THEME.sub, size = 10, wrap = true, height = 44 })
-
-    local c3 = Card(secFarm, "Autofarm Options")
-    Toggle(c3, { title = "Auto Use Training Tool", default = true, flag = "farmTrain",
-        callback = function(v) S.farmTrain = v end })
-    farmStatusLbl = Label(c3, { text = "Status: Off", color = THEME.sub, size = 12 })
-    Button(c3, { title = "Clear Guide Arrow", callback = function() Guide.clear() end })
-    Toggle(c3, { title = "Stay Invisible", default = true, flag = "farmInvis", callback = function(v) S.farmInvis = v end })
-
-    local cFly = Card(secFarm, "Fly + Meditate")
-    Toggle(cFly, { title = "Fly & meditate while training", default = true, flag = "flyMeditate",
-        callback = function(v) S.flyMeditate = v end })
-    Label(cFly, { text = "Needs flight (Sath quest 9 done, 10k JF).\nPP: meditates while flying. BT pools (until\nchains): flies in the pool and meditates too.",
-        color = THEME.sub, size = 10, wrap = true, height = 44 })
 
     local c4 = Card(secFarm, "Weights & Safety")
     Toggle(c4, { title = "Use Dumbbells (FS)", default = true, flag = "useDumbbell",
@@ -3641,11 +3633,10 @@ do (function()
     -- skills are sent as the game's own commands (from its input script), so focus doesn't matter
     local c2 = Card(secNpc, "Attacks")
     Toggle(c2, { title = "Sphere Punch / fireball", default = true, flag = "keyR", callback = function(v) S.keyR = v end })
-    Toggle(c2, { title = "Punch (key press)", default = true, flag = "skPunch", callback = function(v) S.skPunch = v end })
     Toggle(c2, { title = "Bullet Punch", default = true, flag = "skBullet", callback = function(v) S.skBullet = v end })
     Toggle(c2, { title = "Auto Fireball (at mouse)", flag = "rspam", callback = function(v) S.rspam = v end })
 
-    local c2b = Card(secNpc, "Key Presses (old)")
+    local c2b = Card(secNpc, "Key Presses")
     Toggle(c2b, { title = "Auto press C", default = false, flag = "keyC", callback = function(v) S.keyC = v end })
     Toggle(c2b, { title = "Auto press F", default = false, flag = "keyF", callback = function(v) S.keyF = v end })
     Label(c2b, { text = "Only needed for skills not covered by\nthe Attacks card. Needs the game focused.",
@@ -4329,9 +4320,9 @@ do (function()
         format = function(v) return v .. "%" end, callback = function(v) dim = v; paint() end })
     Toggle(cE, { title = "Black screen when tabbed out", default = false, flag = "tabBlack",
         callback = function(v) S.tabBlack = v; paint() end })
-    Toggle(cE, { title = "Stop drawing 3D when tabbed out", default = false, flag = "tabPause",
+    Toggle(cE, { title = "Freeze game when tabbed out", default = false, flag = "tabPause",
         callback = function(v) S.tabPause = v; paint() end })
-    Label(cE, { text = "The menu stays bright. Stopping 3D also saves\nGPU; the farm keeps running either way.",
+    Label(cE, { text = "Freeze: the picture stops updating (saves GPU)\nbut the farm keeps running. Menu stays bright.",
         color = THEME.sub, size = 10, wrap = true, height = 26 })
 end)() end
 
@@ -5271,7 +5262,37 @@ do (function()
         restore() -- clears anything an older version left behind
         refresh()
         task.spawn(function()
-            while not S.Unloaded do task.wait(1) end
+            -- the game now changes the sky itself (new skies, or editing the one that's there),
+            -- which quietly undid ours: keep parking its skies and putting our pictures back
+            while not S.Unloaded do
+                task.wait(0.5)
+                if S.skyOn then
+                    pcall(function()
+                        local p = SKIES[S.skyIndex]
+                        local ours = Lighting:FindFirstChild("SPTSSky")
+                        local wrong = not ours
+                        for _, ch in ipairs(Lighting:GetChildren()) do
+                            if ch:IsA("Sky") and ch ~= ours then wrong = true end
+                        end
+                        if ours then
+                            for k, v in pairs(p.faces) do
+                                if ours["Skybox" .. k] ~= v then wrong = true end
+                            end
+                        end
+                        if wrong then
+                            if stashed then
+                                for _, ch in ipairs(Lighting:GetChildren()) do
+                                    if (ch:IsA("Sky") and ch ~= ours) or ch:IsA("Atmosphere") then
+                                        table.insert(stashed, ch)
+                                        ch.Parent = nil
+                                    end
+                                end
+                            end
+                            apply(p)
+                        end
+                    end)
+                end
+            end
             restore()
         end)
     end)() end
@@ -5280,11 +5301,11 @@ do (function()
     -- so related things sit together. Cards not listed stay in their own tab, after these.
     do
         local LAYOUT = {
-            { secFarm, "Farm", { "Stat Autofarm", "Body Toughness", "Weights & Safety", "Fly + Meditate",
-                "Passive Training", "Autofarm Options", "Main Quest Goal" } },
-            { secNpc, "NPCs", { "NPC Autofarm", "Attacks", "Key Presses (old)" } },
+            { secFarm, "Farm", { "Stat Autofarm", "Autofarm Options", "Farm Travel", "Body Toughness",
+                "Weights & Safety", "Passive Training" } },
+            { secNpc, "NPCs", { "NPC Autofarm", "Attacks", "Key Presses" } },
             { secShards, "Rewards", { "Auto Quests", "Auto Claim", "Shard Goal", "Open Packs", "Presence Hunt", "Shops" } },
-            { secDied, "Safety", { "Teleport on Death", "After Dying", "Respawn Loadout", "Player Watch", "Quiet Servers" } },
+            { secDied, "Safety", { "Teleport on Death", "After Dying", "Player Watch", "Quiet Servers" } },
             { secTp, "Teleports", {} },
             { secPlayers, "Players", {} },
             { secServers, "Servers", { "Server Browser", "Rejoin" } },
