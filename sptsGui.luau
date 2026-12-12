@@ -4324,6 +4324,46 @@ do (function()
         callback = function(v) S.tabPause = v; paint() end })
     Label(cE, { text = "Freeze: the picture stops updating (saves GPU)\nbut the farm keeps running. Menu stays bright.",
         color = THEME.sub, size = 10, wrap = true, height = 26 })
+
+    -- Save Resources: lowest graphics (less texture memory), a low FPS cap while tabbed out
+    -- (less CPU/GPU), and no lights. All undone when switched off.
+    local cR = Card(secServers, "Save Resources")
+    local UGS = UserSettings():GetService("UserGameSettings")
+    local qualityWas
+    Toggle(cR, { title = "Lowest graphics", default = false, flag = "lowGfx", callback = function(v)
+        pcall(function()
+            if v then
+                qualityWas = qualityWas or UGS.SavedQualityLevel
+                UGS.SavedQualityLevel = Enum.SavedQualitySetting.QualityLevel1
+                settings().Rendering.QualityLevel = Enum.QualityLevel.Level01
+            elseif qualityWas then
+                UGS.SavedQualityLevel = qualityWas
+                settings().Rendering.QualityLevel = Enum.QualityLevel.Automatic
+                qualityWas = nil
+            end
+        end)
+    end })
+    local capFn = setfpscap or (syn and syn.set_fps_cap)
+    local function setCap(n) if capFn then pcall(capFn, n) end end
+    Toggle(cR, { title = "10 FPS when tabbed out", default = false, flag = "tabFps", callback = function(v)
+        S.tabFps = v
+        if not v then setCap(60) end
+    end })
+    track(UIS.WindowFocusReleased:Connect(function() if S.tabFps then setCap(10) end end))
+    track(UIS.WindowFocused:Connect(function() if S.tabFps then setCap(60) end end))
+    local lightsOff = {}
+    Toggle(cR, { title = "Turn off map lights", default = false, flag = "noLights", callback = function(v)
+        if v then
+            for _, o in ipairs(workspace:GetDescendants()) do
+                if o:IsA("Light") and o.Enabled then o.Enabled = false; lightsOff[o] = true end
+            end
+        else
+            for o in pairs(lightsOff) do pcall(function() o.Enabled = true end) end
+            table.clear(lightsOff)
+        end
+    end })
+    Label(cR, { text = capFn and "Lowest graphics saves the most here. Lights\noff helps the GPU a little." or
+        "Your executor can't cap FPS.", color = THEME.sub, size = 10, wrap = true, height = 26 })
 end)() end
 
 -- ===== Player Watch (replaces the separate autowarn script) =====
@@ -5310,7 +5350,7 @@ do (function()
             { secPlayers, "Players", {} },
             { secServers, "Servers", { "Server Browser", "Rejoin" } },
             { secStats, "Stats", {} },
-            { secSettings, "Settings", { "Config", "Controls", "Session", "Travel", "Anti-Lag", "Eye Saver",
+            { secSettings, "Settings", { "Config", "Controls", "Session", "Travel", "Anti-Lag", "Eye Saver", "Save Resources",
                 "Appearance", "Skybox" } },
         }
         local pool, origin = {}, {}
