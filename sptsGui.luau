@@ -2365,6 +2365,22 @@ function UI.setDockTop(top, instant)
         CLOSED_POS = UDim2.new(0.5, 0, 1, DOCK_H + 20)
         dockBg.Position = UDim2.fromOffset(0, 0)
     end
+    -- clipped to the top: the tab bar moves to the bottom edge (where you'd grab it) and the
+    -- name / TP bar moves up to the screen edge, so the panel reads the same way flipped
+    local info = Live.infoBar
+    local stripY = top and (DOCK_H - 42 - (CARD_H + 4)) or 42
+    local lay = {
+        { topBar, top and Vector2.new(0.5, 1) or Vector2.new(0.5, 0), top and UDim2.new(0.5, 0, 1, -8) or UDim2.new(0.5, 0, 0, 8) },
+        { strip, Vector2.zero, UDim2.fromOffset(8, stripY) },
+    }
+    if info then
+        table.insert(lay, { info, top and Vector2.new(0.5, 0) or Vector2.new(0.5, 1),
+            top and UDim2.new(0.5, 0, 0, 8) or UDim2.new(0.5, 0, 1, -8) })
+    end
+    for _, l in ipairs(lay) do
+        l[1].AnchorPoint = l[2]
+        if instant then l[1].Position = l[3] else tw(l[1], 0.35, { Position = l[3] }) end
+    end
     local goal = UI.open and OPEN_POS or CLOSED_POS
     if instant then dock.Position = goal else tw(dock, 0.35, { Position = goal }) end
     if UI.autosave and UI.saveConfig then task.defer(function() pcall(UI.saveConfig, true) end) end
