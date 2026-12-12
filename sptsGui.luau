@@ -4733,7 +4733,11 @@ do (function()
         local okD, board = pcall(function()
             return HttpService:JSONDecode(crypt(dec64(dec64(j.content or "")), tok))
         end)
-        if not okD or type(board) ~= "table" then board = { players = {} } end
+        -- never start a fresh board over one we can't read (it was saved with a different
+        -- token): that would wipe everyone else's entries
+        if not okD or type(board) ~= "table" then
+            return nil, nil, "can't read the shared board - every PC needs the same github_token.txt"
+        end
         board.players = type(board.players) == "table" and board.players or {}
         return board, j.sha
     end
