@@ -5762,6 +5762,31 @@ local function attackAt(pos)
     return fired
 end
 
+-- Free FS while fighting NPCs: hold the dumbbell (heaviest your FS allows) and keep pumping it.
+-- Leg weight goes on first, since putting a weight on puts your held tool away.
+local npcBell = nil
+local function npcDumbbell()
+    if not (S.useDumbbell and hasTool("Fist Training2")) then return end
+    local tier = bestDumbbell()
+    if not tier then return end
+    local w = (S.jp or S.ws) and bestWeight()
+    if w and Live.moveWeight ~= w and os.clock() - (Farm.legTry or 0) > 8 then
+        Farm.legTry = os.clock()
+        fire("EquipWeight_Request", w)
+        Live.moveWeight = w
+        npcBell = nil
+        task.wait(0.4)
+    end
+    local tool, just = equipTool("Fist Training2")
+    if not tool then return end
+    if just or npcBell ~= tier then
+        task.wait(0.3)
+        fire("FistWeight_Request", tier)
+        npcBell = tier
+    end
+    tool:Activate()
+end
+
 -- NPC autofarm
 task.spawn(function()
     local anchoredBySpot = false
@@ -5771,6 +5796,7 @@ task.spawn(function()
         local root = getRoot()
         if area and root and not S.questBusy then
             keepInvisible()
+            pcall(npcDumbbell)
             if S.npcMode == "Melee" then
                 Noclip.set("npcSpot", false)
                 if anchoredBySpot then setHold(root, false); anchoredBySpot = false end
@@ -5788,6 +5814,10 @@ task.spawn(function()
                             root.CFrame = CFrame.lookAt(stand, Vector3.new(np.X, stand.Y, np.Z))
                             attackAt(np)
                             keepInvisible()
+                            if os.clock() - (Farm.npcBellAt or 0) > 0.3 then
+                                Farm.npcBellAt = os.clock()
+                                task.spawn(pcall, npcDumbbell)
+                            end
                         end
                         task.wait(0.05)
                     until not npcAlive(target) or S.npcArea ~= area or S.npcMode ~= "Melee" or S.Unloaded
