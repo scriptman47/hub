@@ -2725,6 +2725,65 @@ function Farm.statRate(key, farmedOnly)
     return g / tick, g, tick
 end
 
+-- The training spots for a stat from the game's own data: what each needs and gives per tick.
+-- Lets the ETA account for moving to a better spot on the way (e.g. reaching 1Qa PP).
+local STAT_FIELD = { FS = "FistStrength", BT = "BodyToughness", PP = "PsychicPower" }
+function Farm.stages(key)
+    if key == "BT" and S.useChains then return nil end -- chain spots are their own thing
+    if key == "FS" and S.useDumbbell then return nil end -- so are dumbbells
+    local cds = Live.gameData()
+    local list = cds and cds[key .. "_Training"]
+    local field = STAT_FIELD[key]
+    if type(list) ~= "table" or not field then return nil end
+    local d = plrData()
+    local qn = d and d.QuestData and d.QuestData.MainQuest and (d.QuestData.MainQuest.No or 0) or 0
+    local out = {}
+    for i, a in ipairs(list) do
+        local give = tonumber(a.Give)
+        local r = type(a.Req) == "table" and a.Req or {}
+        local ok = give ~= nil
+        local req = tonumber(r[field]) or 0
+        if key == "BT" then req = Live.btAreaReq(i, 0) or req end
+        -- spots locked behind something other than this stat (a quest, another stat) that
+        -- you don't have yet aren't counted
+        for k, v in pairs(r) do
+            if k ~= "BeInPart" and k ~= field then
+                if k == "MainQuest" then
+                    if qn < v then ok = false end
+                elseif not d or type(d[k]) ~= "number" or type(v) ~= "number" or d[k] < v then
+                    ok = false
+                end
+            end
+        end
+        if ok then table.insert(out, { req = req, give = give }) end
+    end
+    return #out > 1 and out or nil
+end
+
+-- seconds to gain `amount` from `value`, moving up to better spots as they unlock
+function Farm.simSeconds(key, value, amount, farmedOnly)
+    local perSec, perTick, tick = Farm.statRate(key, farmedOnly)
+    if not perSec or amount <= 0 then return perSec and 0 or nil end
+    local st = Farm.stages(key)
+    local give = 0
+    for _, x in ipairs(st or {}) do if x.req <= value and x.give > give then give = x.give end end
+    if give <= 0 then return amount / perSec end
+    local mult = perTick / give -- your multipliers, from what you get per tick right now
+    local v, target, sec = value, value + amount, 0
+    for _ = 1, 50 do
+        if v >= target then break end
+        local nxt
+        for _, x in ipairs(st) do
+            if x.req > v and x.give > give and (not nxt or x.req < nxt.req) then nxt = x end
+        end
+        local stop = nxt and math.min(nxt.req, target) or target
+        sec = sec + (stop - v) / (give * mult / tick)
+        v = stop
+        if nxt and v >= nxt.req then give = nxt.give end
+    end
+    return sec
+end
+
 -- Main quest: every unfinished "Train <stat>" task, trained one after another
 function Farm.questText()
     if not UI.mainQuestTasks then return nil end
@@ -2733,9 +2792,9 @@ function Farm.questText()
     local total, unknown = 0, {}
     for _, t in ipairs(tasks) do
         local key = STAT_KEY_BY_NAME[t.stat]
-        local rate = key and Farm.statRate(key, true)
-        if rate then
-            total = total + (t.max - t.cur) / rate
+        local sec = key and Farm.simSeconds(key, readStat(key) or 0, t.max - t.cur, true)
+        if sec then
+            total = total + sec
         else
             table.insert(unknown, key or t.stat)
         end
@@ -2753,7 +2812,7 @@ function Farm.etaText(key, value)
     local req, name = Farm.nextGoal(key, value)
     if req then
         if perSec then
-            local sec = (req - value) / perSec
+            local sec = Farm.simSeconds(key, value, req - value) or (req - value) / perSec
             table.insert(lines, string.format("%s %s in %s (+%s tokens)", formatNum(req), key,
                 Farm.duration(sec), formatNum(Farm.tokensFor(sec))))
         else
