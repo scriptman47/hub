@@ -133,6 +133,8 @@ Remote.OnClientEvent:Connect(function(msg)
         Live.btWeightValue = tonumber(msg[2]) or 0       -- chain's BT requirement, 0 = none
     elseif name == "EquipWeight_Handler" then
         Live.moveWeight = tonumber(msg[2])               -- movement weight number
+    elseif name == "UnequipWeight_Handler" then
+        Live.moveWeight = nil
     elseif type(name) == "string" and string.match(name, "^%u%u_Gained_Handler$") then
         local total = tonumber(msg[2])                   -- your new total after this tick
         if total then Live.push(string.sub(name, 1, 2), total) end
@@ -5514,6 +5516,20 @@ task.spawn(function()
                             startFlying()
                         end
                     end
+                    -- leg weight goes on FIRST: the game puts your held tool away whenever a
+                    -- weight goes on, so the chain / dumbbell / meditate is (re)equipped after it
+                    if S.farmTrain and plan.tool and (S.jp or S.ws) and Farm.planWeight ~= "EquipWeight_Request" then
+                        local w = bestWeight()
+                        if w and Live.moveWeight ~= w and os.clock() - (Farm.legTry or 0) > 8 then
+                            Farm.legTry = os.clock()
+                            fire("EquipWeight_Request", w)
+                            Live.moveWeight = w
+                            UI.log("[weight] equipped movement weight " .. w .. " (with " .. plan.tool .. ")")
+                            task.wait(0.5)
+                            Farm.meditating = false
+                            Farm.weightSent = nil
+                        end
+                    end
                     if S.farmTrain and plan.tool then
                         local tool, justEquipped = equipTool(plan.tool)
                         if tool then
@@ -6165,7 +6181,8 @@ task.spawn(function()
         -- The game puts your held tool away whenever a weight goes on, and a chain / dumbbell
         -- uses the same weight slot. So while the farm is training with one of those, the leg
         -- weight stays off (that fight took the chain off every 30s and sent the farm back).
-        local farmWeight = S.farmOn and Farm.planWeight
+        -- (while the farm is training it puts the leg weight on itself, before its tool)
+        local farmWeight = S.farmOn and (Farm.planWeight or S.farmTrain)
         if (S.jp or S.ws) and getRoot() and not farmWeight and not travelling then
             local w = bestWeight()
             local d = plrData()
