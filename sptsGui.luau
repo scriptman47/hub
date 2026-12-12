@@ -5404,6 +5404,7 @@ local function hasTool(name)
     end
     return toolSeen[name] and os.clock() - toolSeen[name] < 6 and char ~= nil
 end
+Farm.hasTool = hasTool -- for the NPC farm (it lives in another block)
 -- Same checks the game's own jump handler makes before it lets you fly:
 -- Sath's main quest 9 done (quest no. 10+), 10k JF, 50 PP and Flight on in the game's settings.
 local canFly
@@ -5821,7 +5822,7 @@ end
 -- Leg weight goes on first, since putting a weight on puts your held tool away.
 local npcBell = nil
 local function npcDumbbell()
-    if not (S.useDumbbell and hasTool("Fist Training2")) then return end
+    if not (S.useDumbbell and Farm.hasTool and Farm.hasTool("Fist Training2")) then return end
     local tier = bestDumbbell()
     if not tier then return end
     local w = (S.jp or S.ws) and bestWeight()
@@ -5851,7 +5852,8 @@ task.spawn(function()
         local root = getRoot()
         if area and root and not S.questBusy then
             keepInvisible()
-            pcall(npcDumbbell)
+            local okB, errB = pcall(npcDumbbell)
+            if not okB and not Farm.npcBellErr then Farm.npcBellErr = true; UI.log("[npc] dumbbell: " .. tostring(errB)) end
             if S.npcMode == "Melee" then
                 Noclip.set("npcSpot", false)
                 if anchoredBySpot then setHold(root, false); anchoredBySpot = false end
