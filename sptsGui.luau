@@ -5265,10 +5265,19 @@ UI.mainQuestTasks = function()
     -- pages still at 0 can be leftovers, so use the in-progress ones when there are any
     return #started > 0 and started or all
 end
+-- Putting a weight on makes the game shuffle your tools around for a moment; a chain or
+-- dumbbell that was there a few seconds ago still counts, so the farm doesn't flip to a plain
+-- pool (Red Acid) and straight back to the chain spot.
+local toolSeen = {}
 local function hasTool(name)
     local char = player.Character
     local bp = player:FindFirstChild("Backpack")
-    return (char and char:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+    local t = (char and char:FindFirstChild(name)) or (bp and bp:FindFirstChild(name))
+    if t then
+        toolSeen[name] = os.clock()
+        return t
+    end
+    return toolSeen[name] and os.clock() - toolSeen[name] < 6 and char ~= nil
 end
 -- Same checks the game's own jump handler makes before it lets you fly:
 -- Sath's main quest 9 done (quest no. 10+), 10k JF, 50 PP and Flight on in the game's settings.
