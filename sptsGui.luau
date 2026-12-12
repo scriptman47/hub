@@ -837,59 +837,28 @@ local function standOnGround(cf, root)
 end
 
 local travelling = false
--- The game's own Teleport skill (main quest 9 + 10K Movement Speed): the same remote its
--- key fires, at its cooldown. Its range grows with Movement Speed, so a long trip is done in
--- hops; when a hop lands short, that distance is used as the hop length from then on.
-function Live.canGameTeleport()
-    if S.gameTeleport == false then return false end
+-- Every trip starts with a short hop using the game's own Teleport skill (once it's unlocked:
+-- main quest 9 + 10K Movement Speed), so you get its sound and flash like pressing the key.
+-- Same remote and cooldown as the key; the hop is short so it's always in range.
+function Live.teleportFlash(root, toPos)
     local d = plrData()
     local q = d and d.QuestData and d.QuestData.MainQuest
-    return q and (q.No or 0) >= 9 and (tonumber(d.MovementSpeed) or 0) >= 10000 and not (gameG and gameG.SoulAttacking)
-end
-function Live.gameTeleport(root, cf, gen)
-    if not Live.canGameTeleport() then return false end
-    local d = plrData()
+    if not (q and (q.No or 0) >= 9 and (tonumber(d.MovementSpeed) or 0) >= 10000) then return end
     local cd = d.Inventory and d.Inventory.x2SkillSpeed and 0.5 or 1
-    local target = cf.Position
-    local step = Live.tpRange or math.huge
-    local misses = 0
-    local giveUp = os.clock() + 45
-    while root.Parent and os.clock() < giveUp do
-        if Live.travelGen ~= gen then return false end
-        local from = root.Position
-        local dist = (target - from).Magnitude
-        if dist < 10 then return true end
-        local last = dist <= step
-        local aim = last and target or from + (target - from).Unit * step
-        -- the key sends a 3rd "true" when the mouse isn't on anything (aiming at the sky)
-        local ray = workspace:Raycast(aim + Vector3.new(0, 3, 0), Vector3.new(0, -8, 0))
-        if ray then fire("Skill_Teleport", aim) else fire("Skill_Teleport", aim, true) end
-        local t0 = os.clock()
-        local moved = 0
-        repeat
-            task.wait(0.05)
-            moved = (root.Position - from).Magnitude
-        until moved > 5 or os.clock() - t0 > 0.9
-        if moved <= 5 then
-            misses = misses + 1
-            if misses >= 2 then
-                misses = 0
-                step = (step == math.huge and dist or step) / 2
-                if step < 40 then return false end
-            end
-        else
-            misses = 0
-            -- landed well short of where we aimed: that's the range
-            local aimedFor = (aim - from).Magnitude
-            if moved < aimedFor - 15 then
-                step = math.max(40, moved - 5)
-                Live.tpRange = step
-            end
-        end
-        local left = cd - (os.clock() - t0)
-        task.wait(math.max(0, left) + Random.new():NextNumber(0.08, 0.3))
+    if os.clock() - (Live.lastTpSkill or -99) < cd then return end
+    local from = root.Position
+    local off = toPos - from
+    if off.Magnitude < 1 then return end
+    local aim = from + off.Unit * math.min(off.Magnitude, 40)
+    Live.lastTpSkill = os.clock()
+    -- the key sends a 3rd "true" when the mouse isn't on anything (aiming at the sky)
+    if workspace:Raycast(aim + Vector3.new(0, 3, 0), Vector3.new(0, -8, 0)) then
+        fire("Skill_Teleport", aim)
+    else
+        fire("Skill_Teleport", aim, true)
     end
-    return root.Parent ~= nil and (target - root.Position).Magnitude < 10
+    local t0 = os.clock()
+    repeat task.wait(0.05) until (root.Position - from).Magnitude > 5 or os.clock() - t0 > 0.4
 end
 
 local function travelTo(cf, sliderValue, quick)
@@ -914,7 +883,8 @@ local function travelTo(cf, sliderValue, quick)
     root = getRoot()
     if not root then travelling = false; return false end
     Noclip.set("travel", true)
-    local flew = Live.gameTeleport(root, cf, gen) or (Live.travelGen == gen and S.travelStyle == "Fly" and flyRoute(root, cf))
+    pcall(Live.teleportFlash, root, cf.Position)
+    local flew = Live.travelGen == gen and S.travelStyle == "Fly" and flyRoute(root, cf)
     if not flew and Live.travelGen == gen then
         root.Anchored = true
         tweenTo(root, cf, sliderDuration(sliderValue))
@@ -2983,8 +2953,8 @@ local function bindCharacter(character)
         end
     end
     if not rootPart.Parent then return end
-    local flew = Live.gameTeleport(rootPart, lastDeathCFrame, Live.travelGen)
-        or (S.travelStyle == "Fly" and flyRoute(rootPart, lastDeathCFrame))
+    pcall(Live.teleportFlash, rootPart, lastDeathCFrame.Position)
+    local flew = S.travelStyle == "Fly" and flyRoute(rootPart, lastDeathCFrame)
     if not flew then
         humanoid.PlatformStand = true
         rootPart.Anchored = true
@@ -4946,9 +4916,7 @@ do (function()
         size = 10, wrap = true })
 
     local cT = Card(secSettings, "Travel")
-    Toggle(cT, { title = "Use the game's Teleport skill", default = true, flag = "gameTeleport",
-        callback = function(v) S.gameTeleport = v end })
-    Cycle(cT, { title = "Otherwise", values = { "Tween", "Fly" }, default = "Tween", flag = "travelStyle",
+    Cycle(cT, { title = "Style", values = { "Tween", "Fly" }, default = "Tween", flag = "travelStyle",
         callback = function(v) S.travelStyle = v end })
     -- never 0: leaving the instant you respawn / arrive is what got you detected
     Slider(cT, { title = "Wait before moving", min = 5, max = 50, step = 1, default = 15, flag = "travelWait",
