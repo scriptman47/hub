@@ -125,7 +125,9 @@ Remote.OnClientEvent:Connect(function(msg)
     if name == "Invisible" and msg[3] == player then
         Live.invisible = msg[2] == true
     elseif name == "Inv_Handler" and msg[2] == "ItemUpdated" and type(msg[3]) == "table" and msg[3].itemID == "Shard" then
-        Live.shards = tonumber(msg[3].amount)
+        local new, old = tonumber(msg[3].amount), Live.shards
+        Live.shards = new
+        if new and old and new > old and Live.onShards then pcall(Live.onShards, new - old) end
     -- what you currently have equipped (seen in the remote log)
     elseif name == "OnEquipFSWeight" then
         Live.fsWeight = tonumber(msg[2]) or 0            -- dumbbell number, 0 = none
@@ -4379,7 +4381,8 @@ local secStats = Section("Stats")
 do (function()
     local KEYS = { "FS", "BT", "PP", "MS", "JF" }
     local FILE = "SPTSGui/stats_" .. player.UserId .. ".json"
-    local function blank() return { time = 0, ticks = 0, tokens = 0, gains = {}, timeIn = {}, deathsPlayer = 0, deathsTraining = 0 } end
+    local function blank() return { time = 0, ticks = 0, tokens = 0, gains = {}, timeIn = {}, deathsPlayer = 0, deathsTraining = 0,
+        npcKills = 0, shards = 0 } end
     local session = blank()
     local saved = { total = blank(), hours = {} }
     pcall(function()
@@ -4444,6 +4447,8 @@ do (function()
                 out.time, out.ticks, out.tokens = out.time + (b.time or 0), out.ticks + (b.ticks or 0), out.tokens + (b.tokens or 0)
                 out.deathsPlayer = out.deathsPlayer + (b.deathsPlayer or 0)
                 out.deathsTraining = out.deathsTraining + (b.deathsTraining or 0)
+                out.npcKills = out.npcKills + (b.npcKills or 0)
+                out.shards = out.shards + (b.shards or 0)
                 for k, v in pairs(b.gains or {}) do out.gains[k] = (out.gains[k] or 0) + v end
                 for k, v in pairs(b.timeIn or {}) do out.timeIn[k] = (out.timeIn[k] or 0) + v end
             end
@@ -4520,6 +4525,54 @@ do (function()
 
     local cAll = Card(secStats, "All Accounts")
     local gAll = panel(cAll, SUM_TILES)
+
+    -- NPCs killed and shards gained. Kills: an NPC dying near you while the NPC farm is on.
+    Live.onShards = function(n) add("shards", nil, n) end
+    local function watchNpc(m)
+        if not m:IsA("Model") then return end
+        local hum = m:FindFirstChildOfClass("Humanoid") or m:WaitForChild("Humanoid", 5)
+        if not hum then return end
+        hum.Died:Connect(function()
+            local r, mr = getRoot(), m:FindFirstChild("HumanoidRootPart")
+            if S.npcArea and r and mr and (r.Position - mr.Position).Magnitude < 350 then add("npcKills", nil, 1) end
+        end)
+    end
+    local monsters = workspace:FindFirstChild("Monsters")
+    if monsters then
+        for _, m in ipairs(monsters:GetChildren()) do task.spawn(watchNpc, m) end
+        track(monsters.ChildAdded:Connect(watchNpc))
+    end
+    local cN = Card(secStats, "NPCs & Shards")
+    local nTiles = {}
+    do
+        local f = itemBase(cN, 143)
+        f.BackgroundTransparency = 1
+        for i, name in ipairs({ "NPCs killed", "Shards gained" }) do
+            local tile = create("Frame", {
+                Position = UDim2.new(0.5 * (i - 1), i > 1 and 3 or 0, 0, 0), Size = UDim2.new(0.5, -4, 0, 70),
+                BackgroundColor3 = THEME.item, BackgroundTransparency = 0.1, Parent = f,
+            }, { corner(8) })
+            text(tile, { Position = UDim2.fromOffset(10, 6), Size = UDim2.new(1, -16, 0, 12), TextSize = 10,
+                TextColor3 = THEME.sub, Text = name .. "  ·  all accounts" })
+            local big = text(tile, { Position = UDim2.fromOffset(10, 22), Size = UDim2.new(1, -16, 0, 24),
+                TextSize = 20, Font = Enum.Font.GothamBold, Text = "-", TextTruncate = Enum.TextTruncate.AtEnd })
+            local you = text(tile, { Position = UDim2.fromOffset(10, 48), Size = UDim2.new(1, -16, 0, 14),
+                TextSize = 11, TextColor3 = THEME.accent, Text = "" })
+            nTiles[i] = { big = big, you = you }
+        end
+        nTiles.lines = text(f, { Position = UDim2.fromOffset(4, 78), Size = UDim2.new(1, -8, 0, 44), TextSize = 11,
+            TextColor3 = THEME.sub, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, Text = "" })
+    end
+    local function fillNpc(all)
+        local mine = saved.total
+        nTiles[1].big.Text = formatNum(all.npcKills or 0)
+        nTiles[1].you.Text = "(you " .. formatNum(mine.npcKills or 0) .. ")"
+        nTiles[2].big.Text = formatNum(all.shards or 0)
+        nTiles[2].you.Text = "(you " .. formatNum(mine.shards or 0) .. ")"
+        local d = last24()
+        nTiles.lines.Text = string.format("This session  %s NPCs  ·  %s shards\nPast 24 hours  %s NPCs  ·  %s shards",
+            formatNum(session.npcKills or 0), formatNum(session.shards or 0), formatNum(d.npcKills or 0), formatNum(d.shards or 0))
+    end
     -- every account's saved totals (stats_<UserId>.json), re-read every 30s; this account live
     local others, othersAt = blank(), -math.huge
     local function allAccounts()
@@ -4530,7 +4583,7 @@ do (function()
             -- accounts) from the shared GitHub board
             local seen = {}
             local function addTotals(t)
-                for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining" }) do
+                for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining", "npcKills", "shards" }) do
                     others[f] = (others[f] or 0) + (tonumber(t[f]) or 0)
                 end
                 for k, v in pairs(type(t.gains) == "table" and t.gains or {}) do
@@ -4557,7 +4610,7 @@ do (function()
         end
         local out = blank()
         local mine = saved.total
-        for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining" }) do
+        for _, f in ipairs({ "time", "ticks", "tokens", "deathsPlayer", "deathsTraining", "npcKills", "shards" }) do
             out[f] = (others[f] or 0) + (mine[f] or 0)
         end
         for _, k in ipairs(KEYS) do out.gains[k] = (others.gains[k] or 0) + (mine.gains[k] or 0) end
@@ -4584,6 +4637,7 @@ do (function()
                 if lastToken and tk > lastToken then add("tokens", nil, tk - lastToken) end
                 lastToken = tk
             end
+            if cN.frame.Visible then fillNpc(allAccounts()) end
             if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cAll.frame.Visible then
                 fill(gS, session)
                 fill(g24, last24())
@@ -4791,6 +4845,7 @@ do (function()
                         board.players[tostring(player.UserId)] = {
                             time = t.time, ticks = t.ticks, tokens = t.tokens, gained = gained, at = os.time(), now = now,
                             gains = t.gains, deathsPlayer = t.deathsPlayer, deathsTraining = t.deathsTraining,
+                            npcKills = t.npcKills, shards = t.shards,
                         }
                     end
                     local file = enc64(crypt(HttpService:JSONEncode(board), tok))
