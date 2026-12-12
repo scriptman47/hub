@@ -2586,7 +2586,42 @@ function Farm.nextGoal(key, value)
     elseif key == "BT" and S.useChains then
         local cds = Live.gameData()
         if cds and cds.BT_Weight and cds.BT_Training then
-            -- the game's own chain requirements: AreaStartBT x 2.65^(area-1)
+            -- Only goals that beat what you get right now: once a chain spot out-trains every
+            -- pool, the next plain pool (e.g. Green Acid) isn't a goal any more.
+            local d = plrData()
+            local nowGain = 0
+            local function name(i)
+                local part = cds.BT_Training[i].Req and cds.BT_Training[i].Req.BeInPart
+                for _, ar in ipairs(TRAINING_BY_KEY.BT.areas) do
+                    if ar.zone and resolvePath(ar.zone) == part then return ar.name end
+                end
+                return "BT area " .. i
+            end
+            local opts = {}
+            for i, a in ipairs(cds.BT_Training) do
+                if typeof(a.Req and a.Req.BeInPart) == "Instance" and (not d or Live.areaOtherReqsMet(a, d)) then
+                    table.insert(opts, { req = Live.btAreaReq(i, 0) and Live.btAreaReq(i, 0) * margin, gain = a.Give or 0, name = name(i) })
+                    local bp = player:FindFirstChild("Backpack")
+                    if (player.Character and player.Character:FindFirstChild("BTWeight")) or (bp and bp:FindFirstChild("BTWeight")) then
+                        for c, w in ipairs(cds.BT_Weight) do
+                            table.insert(opts, { req = Live.btAreaReq(i, c), gain = (w.GiveMulti or 0) * 2 ^ (i - 1),
+                                name = "Chain " .. c .. " at " .. name(i) })
+                        end
+                    end
+                end
+            end
+            for _, o in ipairs(opts) do
+                if o.req and value >= o.req then nowGain = math.max(nowGain, o.gain) end
+            end
+            bestReq, bestName = nil, nil
+            for _, o in ipairs(opts) do
+                if o.req and o.req > value and o.gain > nowGain and (not bestReq or o.req < bestReq) then
+                    bestReq, bestName = o.req, o.name
+                end
+            end
+            return bestReq, bestName
+        end
+        if cds and cds.BT_Weight and cds.BT_Training then
             for c in ipairs(cds.BT_Weight) do
                 for i, a in ipairs(cds.BT_Training) do
                     local part = a.Req and a.Req.BeInPart
@@ -2683,9 +2718,10 @@ function Farm.etaText(key, value)
     if req then
         if perSec then
             local sec = (req - value) / perSec
-            table.insert(lines, string.format("%s in %s (+%s tokens)", name, Farm.duration(sec), formatNum(Farm.tokensFor(sec))))
+            table.insert(lines, string.format("%s %s in %s (+%s tokens)", formatNum(req), key,
+                Farm.duration(sec), formatNum(Farm.tokensFor(sec))))
         else
-            table.insert(lines, string.format("%s at %s (measuring...)", name, formatNum(req)))
+            table.insert(lines, string.format("%s %s (measuring...)", formatNum(req), key))
         end
     end
     if S.questTrain then
