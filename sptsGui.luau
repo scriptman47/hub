@@ -5531,6 +5531,9 @@ task.spawn(function()
                     elseif Farm.healing and hpPct >= 95 then
                         Farm.healing = false
                         Farm.arrived = false
+                        Farm.healDumbbell = nil
+                        Farm.weightSent = nil
+                        Farm.meditating = false
                     end
                 else
                     Farm.healing = false
@@ -5541,7 +5544,33 @@ task.spawn(function()
                     Farm.status = string.format("Low HP - hiding until healed (%d%%)", math.floor(hpPct))
                     if (root.Position - hideCf.Position).Magnitude > ARRIVE_DIST then
                         Guide.clear()
+                        Farm.healDumbbell = nil
                         travelTo(hideCf, 6) -- always the fastest tween, even in Guide mode
+                    elseif S.farmTrain and S.useDumbbell and hasTool("Fist Training2") then
+                        -- waiting for HP anyway: train FS with the dumbbell meanwhile
+                        local tier = bestDumbbell()
+                        if tier then
+                            -- leg weight first (putting a weight on puts the held tool away)
+                            local w = (S.jp or S.ws) and bestWeight()
+                            if w and Live.moveWeight ~= w and os.clock() - (Farm.legTry or 0) > 8 then
+                                Farm.legTry = os.clock()
+                                fire("EquipWeight_Request", w)
+                                Live.moveWeight = w
+                                task.wait(0.5)
+                                Farm.healDumbbell = nil
+                            end
+                            local tool, just = equipTool("Fist Training2")
+                            if tool then
+                                if just or Farm.healDumbbell ~= tier then
+                                    task.wait(0.3)
+                                    fire("FistWeight_Request", tier)
+                                    Farm.healDumbbell = tier
+                                end
+                                tool:Activate()
+                                waitTime = 0.1
+                                Farm.status = string.format("Low HP - Dumbbell %d while healing (%d%%)", tier, math.floor(hpPct))
+                            end
+                        end
                     end
                 elseif plan.area and not plan.cf then
                     Farm.status = plan.name .. " not loaded"
