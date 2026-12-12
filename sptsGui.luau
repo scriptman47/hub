@@ -5276,6 +5276,76 @@ do (function()
         end)
     end)() end
 
+    -- Final layout: the cards are built wherever their code lives, then sorted into tabs here
+    -- so related things sit together. Cards not listed stay in their own tab, after these.
+    do
+        local LAYOUT = {
+            { secFarm, "Farm", { "Stat Autofarm", "Body Toughness", "Weights & Safety", "Fly + Meditate",
+                "Passive Training", "Autofarm Options", "Main Quest Goal" } },
+            { secNpc, "NPCs", { "NPC Autofarm", "Attacks", "Key Presses (old)" } },
+            { secShards, "Rewards", { "Auto Quests", "Auto Claim", "Shard Goal", "Open Packs", "Presence Hunt", "Shops" } },
+            { secDied, "Safety", { "Teleport on Death", "After Dying", "Respawn Loadout", "Player Watch", "Quiet Servers" } },
+            { secTp, "Teleports", {} },
+            { secPlayers, "Players", {} },
+            { secServers, "Servers", { "Server Browser", "Rejoin" } },
+            { secStats, "Stats", {} },
+            { secSettings, "Settings", { "Config", "Controls", "Session", "Travel", "Anti-Lag", "Eye Saver",
+                "Appearance", "Skybox" } },
+        }
+        local pool, origin = {}, {}
+        for _, sec in ipairs(UI.sections) do
+            for _, c in ipairs(sec.cards) do
+                if not c.dynamic then
+                    local key = c.title == nil and "" or (string.sub(c.title, 1, 6) == "Config" and "Config" or c.title)
+                    pool[key] = pool[key] or c
+                    origin[c] = sec
+                end
+            end
+        end
+        local placed = {}
+        local newCards = {}
+        for _, l in ipairs(LAYOUT) do
+            newCards[l[1]] = {}
+            for _, title in ipairs(l[3]) do
+                local c = pool[title]
+                if c and not placed[c] then
+                    placed[c] = true
+                    table.insert(newCards[l[1]], c)
+                end
+            end
+        end
+        -- whatever wasn't listed keeps its tab (NPC areas, teleports, stats, live player cards...)
+        for _, l in ipairs(LAYOUT) do
+            for _, c in ipairs(l[1].cards) do
+                if not placed[c] then
+                    placed[c] = true
+                    table.insert(newCards[l[1]], c)
+                end
+            end
+        end
+        local oldName = {}
+        for _, sec in ipairs(UI.sections) do oldName[sec] = sec.name end
+        local order = {}
+        for i, l in ipairs(LAYOUT) do
+            local sec, name = l[1], l[2]
+            sec.name = name
+            sec.pill.Text = name
+            sec.pill.LayoutOrder = i
+            sec.cards = newCards[sec]
+            table.insert(order, sec)
+            for _, c in ipairs(sec.cards) do
+                local was = origin[c]
+                -- only the plain tab-name header changes; custom ones (e.g. "NPC AREA 3/10") stay
+                if c.headerLabel and was and c.headerLabel.Text == string.upper(oldName[was]) then
+                    c.headerLabel.Text = string.upper(name)
+                end
+                c.section = sec
+            end
+        end
+        UI.sections = order
+        UI.rebuild()
+    end
+
     UI.log("[startup] menus built")
     -- autoload first, THEN start autosaving, so the defaults never overwrite your saved settings
     task.defer(function()
