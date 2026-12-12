@@ -2557,6 +2557,29 @@ end
 ------------------------------------------------------------------------
 local lastDeathCFrame = nil
 local Farm = { area = nil, arrived = false, meditating = false, status = "Off" }
+-- a spot on solid ground just outside a training pool (closest to you), facing it
+function Farm.poolSide(zone, root)
+    local part = resolvePath(type(zone) == "table" and zone[1] or zone)
+    if not (part and part:IsA("BasePart")) then return nil end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { player.Character, part }
+    params.RespectCanCollide = true
+    local r = math.max(part.Size.X, part.Size.Z) / 2 + 10
+    local best, bestD
+    for k = 0, 15 do
+        local a = k / 16 * math.pi * 2
+        local p = part.Position + Vector3.new(math.cos(a) * r, 0, math.sin(a) * r)
+        local hit = workspace:Raycast(p + Vector3.new(0, 40, 0), Vector3.new(0, -120, 0), params)
+        if hit and hit.Instance.Transparency < 0.9 and not inZone(hit.Position + Vector3.new(0, 3, 0), zone) then
+            local stand = hit.Position + Vector3.new(0, 3.5, 0)
+            local d = (stand - root.Position).Magnitude
+            if not bestD or d < bestD then best, bestD = stand, d end
+        end
+    end
+    return best and CFrame.lookAt(best, Vector3.new(part.Position.X, best.Y, part.Position.Z)) or nil
+end
+
 -- Death training, unless you've been alive a long time: the game's AliveTime (minutes, the
 -- "Stay Alive" quest) is worth more than the extra BT, so past the limit it switches to
 -- normal training (best pool you meet, hides when low HP)
@@ -5519,9 +5542,11 @@ task.spawn(function()
                 if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and Farm.deathFactor() <= 1 then
                     if not Farm.healing and hpPct < (S.retreatHp or 35) then
                         Farm.healing = true
+                        Farm.healAt, Farm.healSpot = nil, nil
                     elseif Farm.healing and hpPct >= 95 then
                         Farm.healing = false
                         Farm.arrived = false
+                        Farm.healAt, Farm.healSpot = nil, nil
                         Farm.healDumbbell = nil
                         Farm.weightSent = nil
                         Farm.meditating = false
@@ -5531,25 +5556,35 @@ task.spawn(function()
                 end
 
                 if Farm.healing then
-                    local hideCf = Live.dumbbellCFrame()
-                    Farm.status = string.format("Low HP - hiding until healed (%d%%)", math.floor(hpPct))
-                    if (root.Position - hideCf.Position).Magnitude > ARRIVE_DIST then
+                    -- wait just outside the pool like a player would, training the best thing
+                    -- you can there: dumbbell FS, else flying meditation, else meditating
+                    local zone = plan.zone or (plan.area and plan.area.zone)
+                    if not Farm.healSpot or Farm.healSpotFor ~= plan.id then
+                        Farm.healSpot = Farm.poolSide(zone, root) or Live.dumbbellCFrame()
+                        Farm.healSpotFor = plan.id
+                    end
+                    local hideCf = Farm.healSpot
+                    local pct = math.floor(hpPct)
+                    Farm.status = string.format("Low HP - waiting outside until healed (%d%%)", pct)
+                    if not Farm.healAt and (root.Position - hideCf.Position).Magnitude > ARRIVE_DIST then
                         Guide.clear()
-                        Farm.healDumbbell = nil
+                        Farm.healDumbbell, Farm.meditating = nil, false
                         travelTo(hideCf, 6) -- always the fastest tween, even in Guide mode
-                    elseif S.farmTrain and S.useDumbbell and hasTool("Fist Training2") then
-                        -- waiting for HP anyway: train FS with the dumbbell meanwhile
-                        local tier = bestDumbbell()
+                        local r2 = getRoot()
+                        Farm.healAt = r2 and (r2.Position - hideCf.Position).Magnitude <= ARRIVE_DIST + 5 or nil
+                    elseif S.farmTrain then
+                        Farm.healAt = true
+                        -- leg weight first (putting a weight on puts the held tool away)
+                        local w = (S.jp or S.ws) and bestWeight()
+                        if w and Live.moveWeight ~= w and os.clock() - (Farm.legTry or 0) > 8 then
+                            Farm.legTry = os.clock()
+                            fire("EquipWeight_Request", w)
+                            Live.moveWeight = w
+                            task.wait(0.5)
+                            Farm.healDumbbell, Farm.meditating = nil, false
+                        end
+                        local tier = S.useDumbbell and hasTool("Fist Training2") and bestDumbbell()
                         if tier then
-                            -- leg weight first (putting a weight on puts the held tool away)
-                            local w = (S.jp or S.ws) and bestWeight()
-                            if w and Live.moveWeight ~= w and os.clock() - (Farm.legTry or 0) > 8 then
-                                Farm.legTry = os.clock()
-                                fire("EquipWeight_Request", w)
-                                Live.moveWeight = w
-                                task.wait(0.5)
-                                Farm.healDumbbell = nil
-                            end
                             local tool, just = equipTool("Fist Training2")
                             if tool then
                                 if just or Farm.healDumbbell ~= tier then
@@ -5559,8 +5594,24 @@ task.spawn(function()
                                 end
                                 tool:Activate()
                                 waitTime = 0.1
-                                Farm.status = string.format("Low HP - Dumbbell %d while healing (%d%%)", tier, math.floor(hpPct))
+                                Farm.status = string.format("Low HP - Dumbbell %d outside the pool (%d%%)", tier, pct)
                             end
+                        else
+                            local flying = gameG and gameG.Flying == true
+                            if canFly() and not flying and os.clock() - (Farm.lastFlyTry or 0) > 4 then
+                                local char = player.Character
+                                local m = char and char:FindFirstChild("Meditate")
+                                if m and player:FindFirstChild("Backpack") then m.Parent = player.Backpack end
+                                Farm.meditating = false
+                                Farm.lastFlyTry = os.clock()
+                                startFlying()
+                            end
+                            local tool, just = equipTool("Meditate")
+                            if tool and (just or not Farm.meditating) then
+                                tool:Activate()
+                                Farm.meditating = true
+                            end
+                            Farm.status = string.format("Low HP - meditating%s outside the pool (%d%%)", flying and " (flying)" or "", pct)
                         end
                     end
                 elseif plan.area and not plan.cf then
