@@ -623,6 +623,26 @@ local CHAINS = {
 -- Dumbbells work anywhere, so FS dumbbell training goes to this hidden spot.
 -- Paste the coordinates here, e.g.  V3(123, 45, -678).  nil = train where you stand.
 local FS_DUMBBELL_SPOT = V3(-360, 229, 1225)
+-- The game now moves you up when you're under the map ("You were under the map"), so the
+-- spot is put on top of whatever surface is there (worked out once, from high above).
+function Live.dumbbellCFrame()
+    if not FS_DUMBBELL_SPOT then return nil end
+    if Live.dumbbellTop then return Live.dumbbellTop end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { player.Character }
+    params.RespectCanCollide = true
+    -- skip invisible blockers on the way down (map edges, trigger boxes)
+    local from, hit = FS_DUMBBELL_SPOT + Vector3.new(0, 1500, 0), nil
+    for _ = 1, 8 do
+        hit = workspace:Raycast(from, Vector3.new(0, FS_DUMBBELL_SPOT.Y - 200 - from.Y, 0), params)
+        if not hit or hit.Instance.Transparency < 0.9 then break end
+        from = hit.Position - Vector3.new(0, 0.1, 0)
+    end
+    if not hit then return CFrame.new(FS_DUMBBELL_SPOT) end
+    Live.dumbbellTop = CFrame.new(hit.Position + Vector3.new(0, 3.5, 0))
+    return Live.dumbbellTop
+end
 
 -- Movement weights 1..9 (100 LB .. 10M TON): { MS needed, JF needed }  -- wiki
 local WEIGHTS = {
@@ -5386,7 +5406,7 @@ local function farmPlan(key, value)
         if tier then
             return {
                 id = "dumbbell" .. tier, label = "Dumbbell " .. tier, name = "Dumbbell spot",
-                cf = FS_DUMBBELL_SPOT and CFrame.new(FS_DUMBBELL_SPOT) or nil,
+                cf = Live.dumbbellCFrame(),
                 tool = "Fist Training2", click = true, weight = { "FistWeight_Request", tier },
             }
         end
@@ -5517,7 +5537,7 @@ task.spawn(function()
                 end
 
                 if Farm.healing then
-                    local hideCf = CFrame.new(FS_DUMBBELL_SPOT)
+                    local hideCf = Live.dumbbellCFrame()
                     Farm.status = string.format("Low HP - hiding until healed (%d%%)", math.floor(hpPct))
                     if (root.Position - hideCf.Position).Magnitude > ARRIVE_DIST then
                         Guide.clear()
