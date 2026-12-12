@@ -2544,6 +2544,26 @@ end
 ------------------------------------------------------------------------
 local lastDeathCFrame = nil
 local Farm = { area = nil, arrived = false, meditating = false, status = "Off" }
+-- Death training, unless you've been alive a long time: the game's AliveTime (minutes, the
+-- "Stay Alive" quest) is worth more than the extra BT, so past the limit it switches to
+-- normal training (best pool you meet, hides when low HP)
+function Farm.deathFactor()
+    local f = S.deathFactor or 1
+    if f <= 1 then return 1 end
+    local limit = (S.aliveGuard or 60)
+    local d = plrData()
+    local alive = d and tonumber(d.AliveTime) or 0
+    if limit > 0 and alive >= limit then
+        if not Farm.aliveSaved then
+            Farm.aliveSaved = true
+            UI.notify(string.format("Alive %s - death training paused so you don't lose it", Farm.duration(alive * 60)))
+            UI.log("[farm] death training paused, alive " .. math.floor(alive) .. " min")
+        end
+        return 1
+    end
+    Farm.aliveSaved = nil
+    return f
+end
 
 -- Next upgrade for the stat you're farming: next pool/area, dumbbell, chain or weight.
 -- Returns threshold, name (or nil when there's nothing left above you).
@@ -2553,7 +2573,7 @@ function Farm.nextGoal(key, value)
         if req and req > value and (not bestReq or req < bestReq) then bestReq, bestName = req, name end
     end
     local margin = 1
-    if key == "BT" and (S.deathFactor or 1) > 1 then margin = 1 / S.deathFactor end
+    if key == "BT" and Farm.deathFactor() > 1 then margin = 1 / Farm.deathFactor() end
     if TRAINING_BY_KEY[key] then
         for _, a in ipairs(TRAINING_BY_KEY[key].areas) do
             if a.req then consider(a.req * margin, a.name) end
@@ -3230,8 +3250,9 @@ do (function()
         callback = function(v) S.deathFactor = v end })
     Label(c4b, { text = "Off: best pool you meet, hides when low HP.\nOn: pools up to that many times your BT,\nkeeps dying (no hiding). Chains still need full req.",
         color = THEME.sub, size = 10, wrap = true, height = 44 })
-    Label(c4b, { text = "To death train with chains owned, turn\noff Use Chains on the card before.", color = THEME.sub,
-        size = 10, wrap = true })
+    Slider(c4b, { title = "Stop death training once alive", min = 0, max = 1440, step = 30, default = 60, flag = "aliveGuard",
+        format = function(v) return v <= 0 and "never" or (v < 60 and v .. "m" or string.format("%gh", v / 60)) end,
+        callback = function(v) S.aliveGuard = v end })
 
     local c5b = Card(secFarm, "Main Quest Goal")
     Toggle(c5b, { title = "Train for main quest", flag = "questTrain", callback = function(v) S.questTrain = v end })
@@ -5307,8 +5328,8 @@ local function farmPlan(key, value)
     -- Death training (no chain): a pool can be used well below its requirement, you just keep
     -- dying and respawning. Chains always need the full requirement, so this only affects pools.
     local margin = 1
-    if (key == "BT" or key == "FSBT") and (S.deathFactor or 1) > 1 then
-        margin = 1 / S.deathFactor
+    if (key == "BT" or key == "FSBT") and Farm.deathFactor() > 1 then
+        margin = 1 / Farm.deathFactor()
     end
     if key == "FS" and S.useDumbbell and hasTool("Fist Training2") then
         local tier
@@ -5435,7 +5456,7 @@ task.spawn(function()
                 -- BT pools hurt: below the HP threshold hide at the dumbbell spot until ~full, then go back
                 local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
                 local hpPct = (hum and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth * 100) or 100
-                if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and (S.deathFactor or 1) <= 1 then
+                if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and Farm.deathFactor() <= 1 then
                     if not Farm.healing and hpPct < (S.retreatHp or 35) then
                         Farm.healing = true
                     elseif Farm.healing and hpPct >= 95 then
