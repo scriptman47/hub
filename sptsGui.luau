@@ -5444,6 +5444,8 @@ task.spawn(function()
             elseif root and not travelling and not S.questBusy then
                 keepInvisible(S.farmInvis)
                 local plan = farmPlan(key, value)
+                -- a chain / dumbbell / leg weight of its own: the leg-weight loop leaves it alone
+                Farm.planWeight = plan.weight and plan.weight[1] or nil
                 if plan.id ~= Farm.planId then
                     Farm.planId = plan.id
                     Farm.arrived = false
@@ -6160,12 +6162,26 @@ track(player.CharacterAdded:Connect(bindCharacter))
 -- JF allow on (re-checked every 10s, so a newly unlocked weight is put on by itself)
 task.spawn(function()
     while not S.Unloaded do
-        if (S.jp or S.ws) and getRoot() then
+        -- The game puts your held tool away whenever a weight goes on, and a chain / dumbbell
+        -- uses the same weight slot. So while the farm is training with one of those, the leg
+        -- weight stays off (that fight took the chain off every 30s and sent the farm back).
+        local farmWeight = S.farmOn and Farm.planWeight
+        if (S.jp or S.ws) and getRoot() and not farmWeight and not travelling then
             local w = bestWeight()
-            if w and Live.moveWeight ~= w then
+            local d = plrData()
+            local now = d and tonumber(d.EquippedWeight) or Live.moveWeight
+            if w and now ~= w then
+                local char = player.Character
+                local held = char and char:FindFirstChildOfClass("Tool")
                 fire("EquipWeight_Request", w)
                 Live.moveWeight = w -- the server confirms with EquipWeight_Handler
                 UI.log("[weight] equipped movement weight " .. w)
+                if held and S.farmOn then
+                    -- put the farm's tool back and let it start training again
+                    task.wait(0.4)
+                    equipTool(held.Name)
+                    Farm.arrived = false
+                end
             end
         end
         task.wait(10)
