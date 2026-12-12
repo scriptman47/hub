@@ -3427,7 +3427,7 @@ do (function()
     Toggle(c6, { title = "Collection rewards", flag = "claimCollection", callback = function(v) S.claimCollection = v end })
     Toggle(c6, { title = "NPC Index rewards", flag = "claimIndex", callback = function(v) S.claimIndex = v end })
     Toggle(c6, { title = "Auto Equip Best", flag = "equipBest", callback = function(v) S.equipBest = v end })
-    Label(c6, { text = "Claims every 3s, Equip Best every 30s.", color = THEME.sub, size = 10 })
+    Toggle(c6, { title = "Special Quest (Frost Wraith)", flag = "questSpecial", callback = function(v) S.questSpecial = v end })
 end)() end
 
 -- ===== Teleports =====
@@ -6211,9 +6211,16 @@ local function equipBest()
     end
 end
 
-local lastSath = 0
-local function claimMainQuest()
-    local frames = questFrames("MainQuestFrame")
+-- Main quest goes to Sathopian; the special quest to the Frost Wraith (same talk, own NPC)
+local QUEST_NPCS = {
+    MainQuestFrame = { pos = SATH_POS, npc = "Sath", who = "Sath", what = "Main quest" },
+    SpecialQuestFrame = { pos = V3(-131, 250, 535), npc = "FrostWraith", who = "the Frost Wraith", what = "Special quest" },
+}
+local lastSath = {}
+local function claimMainQuest(frameName)
+    frameName = frameName or "MainQuestFrame"
+    local q = QUEST_NPCS[frameName]
+    local frames = questFrames(frameName)
     if #frames == 0 then return end
     -- The frame keeps old/unused pages (e.g. a hidden "0 / 100"), so: a page counts as finished when
     -- its "Done" tag shows or its progress is full; pages still at 0 are treated as leftovers and ignored.
@@ -6230,26 +6237,27 @@ local function claimMainQuest()
             return -- a real task is still in progress
         end
     end
-    if not any or os.clock() - lastSath < 20 then return end
-    lastSath = os.clock()
+    if not any or os.clock() - (lastSath[frameName] or 0) < 20 then return end
+    lastSath[frameName] = os.clock()
 
     local root = getRoot()
     if not root then return end
     S.questBusy = true
-    questStatusLbl:Set("Quests: handing in to Sath...")
+    questStatusLbl:Set("Quests: handing in to " .. q.who .. "...")
     while travelling do task.wait(0.1) end
     local back = root.CFrame
     Guide.clear()
-    travelTo(CFrame.new(SATH_POS), S.farmSpeed)
+    travelTo(CFrame.new(q.pos), S.farmSpeed)
     task.wait(0.5)
     fire("QuestTalkStart")
     task.wait(0.6)
-    fire("QuestTalkEnd", "Sath")
+    fire("QuestTalkEnd", q.npc)
     task.wait(0.8)
     -- go back to where you were (the autofarms would also take you back on their own)
     if not S.farmOn and not S.npcArea then travelTo(back, S.farmSpeed) end
     S.questBusy = false
-    UI.notify("Main quest handed in")
+    UI.notify(q.what .. " handed in")
+    UI.log("[quests] " .. q.what .. " handed in to " .. q.who)
 end
 
 task.spawn(function()
@@ -6257,7 +6265,8 @@ task.spawn(function()
         local ok, err = pcall(function()
             if S.questDaily then claimListQuests("DailyQuestFrame", "daily") end
             if S.questWeekly then claimListQuests("WeeklyQuestFrame", "weekly") end
-            if S.questMain then claimMainQuest() end
+            if S.questMain then claimMainQuest("MainQuestFrame") end
+            if S.questSpecial then claimMainQuest("SpecialQuestFrame") end
             if S.claimCollection then claimCollection() end
             if S.claimIndex then claimIndex() end
             if S.equipBest then equipBest() end
