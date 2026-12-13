@@ -775,6 +775,9 @@ local function flyRoute(root, cf)
     root.Anchored = false
     local cam = workspace.CurrentCamera
     local oldType = cam.CameraType
+    -- remember the view (angle + distance from you) to put it back after landing
+    local oldRot = cam.CFrame - cam.CFrame.Position
+    local oldOffset = cam.CFrame.Position - root.Position
     cam.CameraType = Enum.CameraType.Scriptable
     local to = cf.Position
     local legs = {}
@@ -809,7 +812,16 @@ local function flyRoute(root, cf)
         if not ok or not root.Parent then break end
         if i < #legs then task.wait(Random.new():NextNumber(0.15, 0.4)) end
     end
+    -- same angle and zoom as before the flight, just around where you are now (the camera
+    -- script takes its angle from wherever the camera is when it's handed back)
+    local function putBack()
+        if root.Parent then cam.CFrame = CFrame.new(root.Position + oldOffset) * oldRot end
+    end
+    putBack()
     cam.CameraType = oldType
+    putBack()
+    RunService.RenderStepped:Wait()
+    putBack()
     if weight and weight > 0 then fire("EquipWeight_Request", weight) end
     return ok
 end
