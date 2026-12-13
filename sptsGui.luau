@@ -795,20 +795,27 @@ local function flyRoute(root, cf)
         local limit = os.clock() + (p - root.Position).Magnitude / flySpeed * 2 + 3
         local best, bestAt = math.huge, os.clock()
         keypress(0x57)                                  -- W
+        Live.holdingW = os.clock()
         local myGen = Live.travelGen
-        while root.Parent and flying() do
-            if Live.travelGen ~= myGen then break end
-            local pos = root.Position
-            local dist = (p - pos).Magnitude
-            if dist <= stopAt then break end
-            if dist < best - 1 then best, bestAt = dist, os.clock() end
-            if os.clock() > limit or os.clock() - bestAt > 1.5 then ok = false; break end -- stuck
-            local dir = (p - pos).Unit
-            -- camera a little behind and above you, looking at the destination
-            cam.CFrame = CFrame.lookAt(pos - dir * 14 + Vector3.new(0, 4, 0), p)
-            RunService.RenderStepped:Wait()
-        end
+        -- in a pcall so an error mid-flight can never leave W held down (that flung you around)
+        local okLoop = pcall(function()
+            while root.Parent and flying() do
+                if Live.travelGen ~= myGen then break end
+                local pos = root.Position
+                local dist = (p - pos).Magnitude
+                if dist <= stopAt then break end
+                if dist < best - 1 then best, bestAt = dist, os.clock() end
+                if os.clock() > limit or os.clock() - bestAt > 1.5 then ok = false; break end -- stuck
+                local dir = (p - pos).Unit
+                -- camera a little behind and above you, looking at the destination
+                cam.CFrame = CFrame.lookAt(pos - dir * 14 + Vector3.new(0, 4, 0), p)
+                Live.holdingW = os.clock()
+                RunService.RenderStepped:Wait()
+            end
+        end)
+        if not okLoop then ok = false end
         keyrelease(0x57)
+        Live.holdingW = nil
         if not ok or not root.Parent then break end
         if i < #legs then task.wait(Random.new():NextNumber(0.15, 0.4)) end
     end
@@ -830,6 +837,18 @@ Live.travelGen = 0
 function Live.cancelTravel()
     Live.travelGen = Live.travelGen + 1
 end
+-- W watchdog: if the flight that pressed W stopped updating (it ended some other way, or
+-- the menu was opened mid-flight), let go of W so you don't keep flying off
+task.spawn(function()
+    while not S.Unloaded do
+        task.wait(0.25)
+        if Live.holdingW and os.clock() - Live.holdingW > 0.5 then
+            Live.holdingW = nil
+            pcall(keyrelease, 0x57)
+        end
+    end
+    if Live.holdingW then pcall(keyrelease, 0x57) end
+end)
 
 local function travelDelay()
     local d = math.max(tonumber(S.travelDelay) or 1.5, 0.5)
