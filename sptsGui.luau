@@ -6585,7 +6585,7 @@ task.spawn(function()
             farmNextLbl:Set(eta)
         else
             local nxt = stats[fkey] and nextArea(fkey, stats[fkey])
-            farmNextLbl:Set(nxt and string.format("Next: %s at %s", nxt.name, formatNum(nxt.req)) or "")
+            farmNextLbl:Set(nxt and string.format("Next: %s %s", formatNum(nxt.req), fkey) or "")
         end
         farmStatusLbl:Set("Status: " .. Farm.status)
         if UI.questGoalLbl and UI.mainQuestStat then
