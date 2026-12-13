@@ -799,6 +799,13 @@ if game.PlaceId == 258258996 then
             end
             lbSection = lbWin:AddSection({Name = "Leaderboard"})
             lbSection:AddLabel(lbName)
+            -- the game renamed / rebuilt its leaderboards; a missing one used to stop the whole script
+            local lbModels = game.Workspace:FindFirstChild("LeaderboardModels")
+            local lbModel = lbModels and lbModels:FindFirstChild(leaderboard)
+            if not (lbModel and lbModel:FindFirstChild("Gui")) then
+                lbSection:AddLabel("This leaderboard isn't in the game any more")
+                return
+            end
             for i, v in pairs(game.Workspace.LeaderboardModels[leaderboard].Gui.Contents.Scrolling:GetChildren()) do
                 if v:IsA("Frame") then
                     if lbName ~= "Recent Shinies" then
@@ -924,8 +931,8 @@ if game.PlaceId == 258258996 then
         end    
     })
 
-    for i, v in pairs(game.Workspace.LeaderboardModels:GetDescendants()) do
-        if v.Name == plr.Name or v.Name == plr.DisplayName then
+    for i, v in pairs(game.Workspace:FindFirstChild("LeaderboardModels") and game.Workspace.LeaderboardModels:GetDescendants() or {}) do
+        if (v.Name == plr.Name or v.Name == plr.DisplayName) and v:FindFirstChild("DisplayName") then
             print(v.DisplayName.Username.Text, v.DisplayName.Data.Text, v.Rank.Text, v.Parent.Parent.Top.TextLabel.Text)
         end
     end
