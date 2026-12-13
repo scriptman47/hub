@@ -8,6 +8,53 @@ local rs = game:GetService("RunService")
 local version = "2.4"
 local changes = "Added: Notifications, Adv. Reborn + Decimal Tracking\nFixed:Clover Farm, GUI Runtime"
 local UpgColour;
+-- wait() / spawn() are deprecated; task.wait is the modern one
+local wait = task.wait
+local cloneref = cloneref or function(x) return x end
+-- the character can still be loading when this runs (autoexec)
+if not plr.Character then plr.CharacterAdded:Wait() end
+plr.Character:WaitForChild("Humanoid", 10)
+layoutNum = "Layout1"
+-- Orion's ScreenGui: it isn't always at CoreGui.HiddenUI any more (depends on the executor)
+local function orionGui()
+    local roots = {}
+    if gethui then pcall(function() table.insert(roots, gethui()) end) end
+    table.insert(roots, game:GetService("CoreGui"))
+    for _, r in ipairs(roots) do
+        local g = r:FindFirstChild("Orion") or r:FindFirstChild("Orion", true)
+        if g then return g end
+    end
+    return nil
+end
+local function orionDescendants()
+    local g = orionGui()
+    return g and g:GetDescendants() or {}
+end
+local DECIMALS = { "Interstellar Conqueror", "Stellarite Mine", "Turtle Dignifier", "Funky Town", "The Grand Banana",
+    "Everlasting Key", "Ore Memer", "Ooftopian Refiner", "Meatball Sandwich", "Grim Reaper", "Soul Blossom" }
+local function isDecimal(title)
+    for _, n in ipairs(DECIMALS) do
+        if string.find(title, n, 1, true) then return true end
+    end
+    return false
+end
+-- keeps Walk Speed / Jump Power locked across respawns (the old version only hooked the first body)
+local function hookAttributes()
+    local function bind(char)
+        local hum = char:WaitForChild("Humanoid", 10)
+        if not hum then return end
+        if getgenv().Speed and speed then hum.WalkSpeed = speed end
+        if getgenv().Jump and jump then hum.JumpPower = jump end
+        hum:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+            if getgenv().Speed and speed and hum.WalkSpeed ~= speed then hum.WalkSpeed = speed end
+        end)
+        hum:GetPropertyChangedSignal("JumpPower"):Connect(function()
+            if getgenv().Jump and jump and hum.JumpPower ~= jump then hum.JumpPower = jump end
+        end)
+    end
+    if plr.Character then task.spawn(bind, plr.Character) end
+    plr.CharacterAdded:Connect(bind)
+end
 loopList = {}
 loopList[#loopList + 1] = {NAME = "Way-Up-High Upgrader",CAP = 4e+5}
 loopList[#loopList + 1] = {NAME = "Freon-Blast Upgrader",CAP = 5e+7}
@@ -45,7 +92,8 @@ if game.PlaceId == 258258996 then
         IntroIcon = "rbxassetid://5670621915", 
         Icon = "rbxassetid://5670621915",
         CloseCallback = function()
-            game.CoreGui.HiddenUI.Orion.Enabled = false
+            local g = orionGui()
+            if g then g.Enabled = false end
         end
     })
 	
@@ -63,6 +111,7 @@ if game.PlaceId == 258258996 then
     local itemCount = 0
     local rebornDelay = 0
     local delayVariance = 0
+    local rebornBusy = false
     local boxoption = "Regular"
     local Resetters = {}
     local Upgraders = {}
@@ -106,7 +155,7 @@ if game.PlaceId == 258258996 then
             end
             for i=1, #priorityItems do
                 if string.match(v.Name,priorityItems[i]) then
-                    for u=1, #Upgraders do
+                    for u = #Upgraders, 1, -1 do
                         if v == Upgraders[u].Parent.Parent then
                             table.remove(Upgraders,u)
                         end
@@ -208,12 +257,13 @@ if game.PlaceId == 258258996 then
     end
     function cloverfarm()
         while getgenv().CloverFarm do
-            originalPosition = plr.Character.HumanoidRootPart.CFrame
+            local originalPosition = plr.Character.HumanoidRootPart.CFrame
             local function teleportBack()
                 plr.Character.HumanoidRootPart.CFrame = originalPosition * CFrame.new(0,0,0)
             end
             if #game.Workspace.Clovers:GetChildren() > 0 then
-                local prompt = game.Workspace.Clovers:FindFirstChildOfClass("MeshPart").ProximityPrompt
+                local prompt = game.Workspace.Clovers:FindFirstChildWhichIsA("ProximityPrompt", true)
+                if not prompt then task.wait(1) continue end
                 prompt.Enabled = true
                 plr.Character.HumanoidRootPart.CFrame = prompt.Parent.CFrame * CFrame.new(0,0,0)
                 wait()
@@ -225,17 +275,22 @@ if game.PlaceId == 258258996 then
         end
     end
     function notify(message)
-        local ntf = plr.PlayerGui.GUI.Notifications.MessageTemplate:Clone()
-        ntf.Parent = plr.PlayerGui.GUI.Notifications
-        ntf.Label.Text = message
-        size = ntf.Size
-        ntf.Size = UDim2.new(0,0,0,0)
-        ntf.Visible = true
-        ntf:TweenSize(UDim2.new(size), Enum.EasingDirection.In, Enum.EasingStyle.Linear, 0.2, true)
-        wait(2)
-        ntf:TweenSize(UDim2.new(0,0,0,0), Enum.EasingDirection.In, Enum.EasingStyle.Linear, 0.2, true)
-        wait(.2)
-        ntf:Destroy()
+        task.spawn(function()
+            local holder = plr.PlayerGui:FindFirstChild("GUI") and plr.PlayerGui.GUI:FindFirstChild("Notifications")
+            local template = holder and holder:FindFirstChild("MessageTemplate")
+            if not template then return end
+            local ntf = template:Clone()
+            ntf.Parent = holder
+            ntf.Label.Text = message
+            local size = template.Size
+            ntf.Size = UDim2.new(0,0,0,0)
+            ntf.Visible = true
+            ntf:TweenSize(size, Enum.EasingDirection.In, Enum.EasingStyle.Linear, 0.2, true)
+            task.wait(2)
+            ntf:TweenSize(UDim2.new(0,0,0,0), Enum.EasingDirection.In, Enum.EasingStyle.Linear, 0.2, true)
+            task.wait(.2)
+            ntf:Destroy()
+        end)
     end
 
     ---------------------------
@@ -269,7 +324,7 @@ if game.PlaceId == 258258996 then
         Increment = 1,
         ValueName = "seconds",
         Callback = function(v)
-            local rebornDelay = v
+            rebornDelay = v
         end
     })
 
@@ -282,7 +337,7 @@ if game.PlaceId == 258258996 then
         Increment = 1,
         ValueName = "seconds",
         Callback = function(v)
-            local delayVariance = v
+            delayVariance = v
         end
     })
 
@@ -301,7 +356,7 @@ if game.PlaceId == 258258996 then
                 notify("Auto Layout Activated")
             end
             if #myfac:GetChildren() < 6 and getgenv().AutoLayout == true then
-                game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg))
+                game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum)
             end
         end
     })
@@ -317,7 +372,7 @@ if game.PlaceId == 258258996 then
             }
             if getgenv().AutoLayout == true and layout2 == true then
                 notify("Auto 2nd Layout Activated")
-                game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg2))
+                game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum2)
             end
         end
     })
@@ -388,7 +443,7 @@ if game.PlaceId == 258258996 then
             if v then
                 notify("Auto Remote Activated")
             end
-            autoRemote()
+            task.spawn(autoRemote)
         end
     })
 
@@ -453,7 +508,7 @@ if game.PlaceId == 258258996 then
             getgenv().UpgradeShow = v
             if v then
                 notify("Upgraders Visible")
-                upgradeshow()
+                task.spawn(upgradeshow)
             elseif getgenv().UpgradeShow == false then
                 for i, v in pairs(myfac:GetDescendants()) do
                     if v.Name == "SelectionBox" then
@@ -530,7 +585,7 @@ if game.PlaceId == 258258996 then
             if v then
                 notify("Box Farm Activated")
             end
-            currentBoxes()
+            task.spawn(currentBoxes)
         end
     })
 
@@ -542,7 +597,7 @@ if game.PlaceId == 258258996 then
             if v then
                 notify("Clover Farm Activated")
             end
-            cloverfarm()
+            task.spawn(cloverfarm)
         end
     })
 
@@ -554,7 +609,7 @@ if game.PlaceId == 258258996 then
             if v then
                 notify("Opening " ..boxoption.. " boxes")
             end
-            openBoxes()
+            task.spawn(openBoxes)
         end
     })
 
@@ -637,8 +692,11 @@ if game.PlaceId == 258258996 then
             local button = plrSection1:AddButton({
                 Name = v.Name,
                 Callback = function()
-                    plr.Character.HumanoidRootPart.CFrame = game.Workspace[v.Name].HumanoidRootPart.CFrame * CFrame.new(0,0,0)
-                    notify("Teleported to "..v.Name)
+                    local hrp = v.Character and v.Character:FindFirstChild("HumanoidRootPart")
+                    if hrp then
+                        plr.Character.HumanoidRootPart.CFrame = hrp.CFrame
+                        notify("Teleported to "..v.Name)
+                    end
                 end
             })
         end
@@ -731,7 +789,7 @@ if game.PlaceId == 258258996 then
                 lbName = v
             end
             if lbSection then
-                for i, v in pairs(game.CoreGui.HiddenUI.Orion:GetDescendants()) do
+                for i, v in pairs(orionDescendants()) do
                     if v:IsA("TextLabel") then
                         if v.Text == "Leaderboard" then
                             v.Parent:Destroy()
@@ -849,11 +907,12 @@ if game.PlaceId == 258258996 then
         Hold = false,
         Callback = function()
             local string = "MH FKR v"..version
-            for i, v in pairs(game.CoreGui.HiddenUI.Orion:GetDescendants()) do
+            for i, v in pairs(orionDescendants()) do
                 if v:IsA("TextLabel") and v.Text == string then
                     frame = v.Parent.Parent
                 end
             end
+            if not frame then return end
             if frame.Visible == false then
                 frame.Visible = true
                 frame:TweenSize(UDim2.new(0,615,0,344), Enum.EasingDirection.In, Enum.EasingStyle.Linear, 0.2, true)
@@ -983,7 +1042,7 @@ if game.PlaceId == 258258996 then
         end
         if getgenv().OreFurnace then
             task.spawn(function()
-                if furnace then
+                if furnace and furnace.Parent then
                     ore.Position = furnace.Position + Vector3.new(0,0.5,0)
                 else
                     for i, v in pairs(myfac:GetChildren()) do
@@ -1035,7 +1094,7 @@ if game.PlaceId == 258258996 then
                 repeat wait() until #myfac:GetChildren() < 6
                 repeat
                 wait(.75)
-                game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg))
+                game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum)
                 until #myfac:GetChildren() > 6
                 if layout2 == true then
                     if itemCount == 0 then
@@ -1044,7 +1103,7 @@ if game.PlaceId == 258258996 then
                         end
                     end
                     repeat
-                    game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg2))
+                    game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum2)
                     wait(.75)
                     until #myfac:GetChildren() > itemCount
                 end
@@ -1056,17 +1115,13 @@ if game.PlaceId == 258258996 then
         if getgenv().AutoReborn then
             task.spawn(function()
                 if string.match(game:GetService("Players").LocalPlayer.PlayerGui.Rebirth.Frame.Rebirth_Content.Content.Rebirth.Frame.Top.SkipBox.Label.Text, "Skip") then
-                    if rebornDelay ~= 0 then
-                        --if delayVariance ~= 0 then
-                        --    wait(math.floor(rebornDelay+math.floor(rebornDelay,math.abs(rebornDelay+delayVariance))))
-                        --    game:GetService("ReplicatedStorage").Rebirth:InvokeServer()
-                        --else
-                            wait(rebornDelay)
-                            game:GetService("ReplicatedStorage").Rebirth:InvokeServer()
-                        --end
-                    else
-                        game:GetService("ReplicatedStorage").Rebirth:InvokeServer()
-                    end
+                    -- delay plus a random 0..variance seconds on top
+                    if rebornBusy then return end
+                    rebornBusy = true
+                    local d = rebornDelay + math.random() * delayVariance
+                    if d > 0 then task.wait(d) end
+                    game:GetService("ReplicatedStorage").Rebirth:InvokeServer()
+                    rebornBusy = false
                 end
             end)
         end
@@ -1099,7 +1154,7 @@ if game.PlaceId == 258258996 then
                         repeat wait() until #myfac:GetChildren() < 6
                         repeat
                         wait(.75)
-                        game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg))
+                        game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum)
                         until #myfac:GetChildren() > 6
                         if layout2 == true then
                             if itemCount == 0 then
@@ -1108,7 +1163,7 @@ if game.PlaceId == 258258996 then
                                 end
                             end
                             repeat
-                            game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg2))
+                            game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum2)
                             wait(.75)
                             until #myfac:GetChildren() > itemCount
                         end
@@ -1118,18 +1173,9 @@ if game.PlaceId == 258258996 then
         end
     end)
 
-    plr.Character.Humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-        if getgenv().Speed then
-            plr.Character.Humanoid.WalkSpeed = speed
-        end
-    end)
+    hookAttributes()
 
-    plr.Character.Humanoid:GetPropertyChangedSignal("JumpPower"):Connect(function()
-        if getgenv().Jump then
-            plr.Character.Humanoid.JumpPower = jump
-        end
-    end)
-
+    local sdcLabel
     plr.PlayerGui.GUI.Notifications.ChildAdded:Connect(function(notif)
         task.spawn(function()
             local function picture(image,guiLabel,colour,tier)
@@ -1141,13 +1187,14 @@ if game.PlaceId == 258258996 then
                     local stack = false
                     local notification;
                     for i, v in pairs(plr.PlayerGui.GUI.Notifications:GetChildren()) do
-                        if v.Title.Text == guiLabel.Text then
+                        if v:FindFirstChild("Title") and v.Title.Text == guiLabel.Text then
                             stack = true
                             notification = v
                         end
                     end
                     if stack then
-                        v.Icon.Amount.Text = "x"..math.abs(tonumber(v.Icon.Amount.Text)+1)
+                        local n = tonumber((string.gsub(notification.Icon.Amount.Text, "%D", ""))) or 1
+                        notification.Icon.Amount.Text = "x" .. (n + 1)
                     else
                         notification = plr.PlayerGui.GUI.Notifications.ItemTemplate:Clone()
                         notification.Parent = plr.PlayerGui.GUI.Notifications
@@ -1167,9 +1214,10 @@ if game.PlaceId == 258258996 then
                     end
                 end)
             end
-            if notif.Name == "ItemTemplate" and string.match(notif.Title.Text,"⭐") then
+            if notif.Name ~= "ItemTemplate" or not notif:FindFirstChild("Title") then return end
+            if string.match(notif.Title.Text,"⭐") then
                 shinyCount = shinyCount+1
-                if string.match(notif.Title.Text,"Interstellar Conqueror") or string.match(notif.Title.Text,"Stellarite Mine") or string.match(notif.Title.Text,"Turtle Dignifier") or string.match(notif.Title.Text,"Funky Town") or string.match(notif.Title.Text,"The Grand Banana") or string.match(notif.Title.Text,"Everlasting Key") or string.match(notif.Title.Text,"Ore Memer") or string.match(notif.Title.Text,"Ooftopian Refiner") or string.match(notif.Title.Text,"Meatball Sandwich") or string.match(notif.Title.Text,"Grim Reaper") or string.match(notif.Title.Text,"Soul Blossom") then
+                if isDecimal(notif.Title.Text) then
                     notify("Shiny Decimal Acquired:" ..notif.Title.Text)
                 else
                     notify("Shiny Acquired: "..notif.Title.Text)
@@ -1177,43 +1225,45 @@ if game.PlaceId == 258258996 then
                 shinySection:AddLabel(notif.Title.Text)
                 scLabel:Set("" ..shinyCount.. " Shinies")
                 local label;
-                for i, v in pairs(game.CoreGui.HiddenUI.Orion:GetDescendants()) do
+                for i, v in pairs(orionDescendants()) do
                     if v:IsA("TextLabel") and v.Text == notif.Title.Text then
                         label = v
                     end
                 end
-                picture(notif.Icon.Image,label,notif.BackgroundColor3,notif.Tier.Text)
-            elseif notif.Name == "ItemTemplate" and string.match(notif.Tier.Text,"Adv") then
+                if label then picture(notif.Icon.Image,label,notif.BackgroundColor3,notif.Tier.Text) end
+            elseif string.match(notif.Tier.Text,"Adv") then
                 advCount = advCount+1
                 advRBlabel:Set("" ..advCount.. " Adv. Reborns")
-            elseif notif.Name == "ItemTemplate" and string.match(notif.Title.Text,"Interstellar Conqueror") or string.match(notif.Title.Text,"Stellarite Mine") or string.match(notif.Title.Text,"Turtle Dignifier") or string.match(notif.Title.Text,"Funky Town") or string.match(notif.Title.Text,"The Grand Banana") or string.match(notif.Title.Text,"Everlasting Key") or string.match(notif.Title.Text,"Ore Memer") or string.match(notif.Title.Text,"Ooftopian Refiner") or string.match(notif.Title.Text,"Meatball Sandwich") or string.match(notif.Title.Text,"Grim Reaper") or string.match(notif.Title.Text,"Soul Blossom") then
+            end
+            -- decimals (shiny or not) are counted on their own as well
+            if isDecimal(notif.Title.Text) then
                 decCount = decCount+1
                 dcLabel:Set("" ..decCount.. " Decimals")
-                local sdcLabel;
                 if string.match(notif.Title.Text,"⭐") then
                     sdcCount = sdcCount+1
-                    if sdcLabel then
-                        sdcLabel:Set("" ..sdcCount.. " Shiny Decimals")
-                    else
-                        sdcLabel = rstatSection:AddLabel("0 Shiny Decimals")
-                    end
+                    sdcLabel = sdcLabel or rstatSection:AddLabel("")
+                    sdcLabel:Set("" ..sdcCount.. " Shiny Decimals")
                 end
             end
         end)
     end)
 
-    game.Players.PlayerAdded:Connect(function(plr)
-        local button = plrSection1:AddButton({
-            Name = v.Name,
+    game.Players.PlayerAdded:Connect(function(other)
+        plrSection1:AddButton({
+            Name = other.Name,
             Callback = function()
-                plr.Character.HumanoidRootPart.CFrame = game.Workspace[v.Name].HumanoidRootPart.CFrame * CFrame.new(0,0,0)
+                local hrp = other.Character and other.Character:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    plr.Character.HumanoidRootPart.CFrame = hrp.CFrame
+                    notify("Teleported to "..other.Name)
+                end
             end
         })
     end)
 
-    game.Players.PlayerRemoving:Connect(function(plr)
-        for i, v in pairs(game.CoreGui.HiddenUI.Orion:GetDescendants()) do
-            if v:IsA("TextLabel") and v.Text == plr.Name then
+    game.Players.PlayerRemoving:Connect(function(other)
+        for i, v in pairs(orionDescendants()) do
+            if v:IsA("TextLabel") and v.Text == other.Name then
                 v.Parent:Destroy()
             end
         end
@@ -1230,13 +1280,13 @@ if game.PlaceId == 258258996 then
         local format = "%02d:%02d:%02d:%03d"
         return format:format(hours, minutes, seconds, milliseconds)
     end
-    rs.Stepped:Connect(function(newElapsed, step)
-        if oldElapsed ~= math.floor(newElapsed) then
-            --do sum every once a second possibly
-        end
-        oldElapsed = math.floor(newElapsed)
+    local lastShown = 0
+    rs.Heartbeat:Connect(function(step)
         currentTime += step
-        timeElapsed:Set(formatTime(currentTime))
+        if currentTime - lastShown >= 0.1 then -- 10 updates a second is plenty
+            lastShown = currentTime
+            timeElapsed:Set(formatTime(currentTime))
+        end
     end)
 
     --END OF NORMAL MINERS HAVEN
@@ -1340,15 +1390,8 @@ elseif game.PlaceId == 432041175 then
         Default = "One",
         Options = {"One", "Two", "Three", "Four"},
         Callback = function(v)
-            if v == "One" then
-                layoutNum = v
-            elseif v == "Two" then
-                layoutNum = v
-            elseif v == "Three" then
-                layoutNum = v
-            elseif v == "Four" then
-                layoutNum = v
-            end
+            local n = ({ One = 1, Two = 2, Three = 3, Four = 4 })[v]
+            if n then layoutNum = "Layout" .. n end
         end
     })
     
@@ -1404,7 +1447,7 @@ elseif game.PlaceId == 432041175 then
         Default = false,
         Callback = function(v)
             getgenv().AutoRemote = v
-            autoRemote()
+            task.spawn(autoRemote)
         end
     })
 
@@ -1442,7 +1485,7 @@ elseif game.PlaceId == 432041175 then
         Name = "TP Ores",
         Callback = function()
             for i, v in pairs(game.Workspace.DroppedParts:GetChildren()) do
-                v.Position = Vector3.new(plr.Character.HumanoidRootPart.CFrame)
+                v.CFrame = plr.Character.HumanoidRootPart.CFrame
             end
         end
     })
@@ -1468,7 +1511,7 @@ elseif game.PlaceId == 432041175 then
         Default = false,
         Callback = function(v)
             getgenv().BoxFarm = v
-            currentBoxes()
+            task.spawn(currentBoxes)
         end
     })
 
@@ -1477,7 +1520,7 @@ elseif game.PlaceId == 432041175 then
         Default = false,
         Callback = function(v)
             getgenv().BoxOpen = v
-            openBoxes()
+            task.spawn(openBoxes)
         end
     })
 
@@ -1610,11 +1653,12 @@ elseif game.PlaceId == 432041175 then
         Hold = false,
         Callback = function()
             local string = "MH FKR v"..version
-            for i, v in pairs(game.CoreGui.HiddenUI.Orion:GetDescendants()) do
+            for i, v in pairs(orionDescendants()) do
                 if v:IsA("TextLabel") and v.Text == string then
                     frame = v.Parent.Parent
                 end
             end
+            if not frame then return end
             if frame.Visible == false then
                 frame.Visible = true
                 frame:TweenSize(UDim2.new(0,615,0,344), Enum.EasingDirection.In, Enum.EasingStyle.Linear, 0.2, true)
@@ -1748,7 +1792,7 @@ elseif game.PlaceId == 432041175 then
         end
         if getgenv().OreFurnace then
             task.spawn(function()
-                if furnace then
+                if furnace and furnace.Parent then
                     ore.Position = furnace.Position + Vector3.new(0,0.5,0)
                 else
                     for i, v in pairs(myfac:GetChildren()) do
@@ -1790,7 +1834,7 @@ elseif game.PlaceId == 432041175 then
                 repeat wait() until #myfac:GetChildren() < 6
                 repeat
                 task.wait(.75)
-                game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg))
+                game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum)
                 until #myfac:GetChildren() > 6
             end)
         end
@@ -1830,7 +1874,7 @@ elseif game.PlaceId == 432041175 then
                         repeat wait() until #myfac:GetChildren() < 6
                         repeat
                         task.wait(.75)
-                        game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg))
+                        game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum)
                         until #myfac:GetChildren() > 6
                     end)
                 end
@@ -1838,17 +1882,7 @@ elseif game.PlaceId == 432041175 then
         end
     end)
 
-    plr.Character.Humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-        if getgenv().Speed then
-            plr.Character.Humanoid.WalkSpeed = speed
-        end
-    end)
-
-    plr.Character.Humanoid:GetPropertyChangedSignal("JumpPower"):Connect(function()
-        if getgenv().Jump then
-            plr.Character.Humanoid.JumpPower = jump
-        end
-    end)
+    hookAttributes()
     OrionLib:Init()
 elseif game.Workspace:FindFirstChild("Tycoons") then
     local OrionLib = loadstring(game:HttpGet(('https://raw.githubusercontent.com/jensonhirst/Orion/main/source')))()
@@ -1935,15 +1969,8 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
         Default = "One",
         Options = {"One", "Two", "Three", "Four"},
         Callback = function(v)
-            if v == "One" then
-                layoutNum = v
-            elseif v == "Two" then
-                layoutNum = v
-            elseif v == "Three" then
-                layoutNum = v
-            elseif v == "Four" then
-                layoutNum = v
-            end
+            local n = ({ One = 1, Two = 2, Three = 3, Four = 4 })[v]
+            if n then layoutNum = "Layout" .. n end
         end
     })
     
@@ -1970,7 +1997,7 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
         Default = false,
         Callback = function(v)
             getgenv().AutoRemote = v
-            autoRemote()
+            task.spawn(autoRemote)
         end
     })
 
@@ -2034,7 +2061,7 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
         Default = false,
         Callback = function(v)
             getgenv().BoxFarm = v
-            currentBoxes()
+            task.spawn(currentBoxes)
         end
     })
 
@@ -2043,7 +2070,7 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
         Default = false,
         Callback = function(v)
             getgenv().BoxOpen = v
-            openBoxes()
+            task.spawn(openBoxes)
         end
     })
 
@@ -2252,11 +2279,12 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
         Hold = false,
         Callback = function()
             local string = "MH FKR v"..version
-            for i, v in pairs(game.CoreGui.HiddenUI.Orion:GetDescendants()) do
+            for i, v in pairs(orionDescendants()) do
                 if v:IsA("TextLabel") and v.Text == string then
                     frame = v.Parent.Parent
                 end
             end
+            if not frame then return end
             if frame.Visible == false then
                 frame.Visible = true
                 frame:TweenSize(UDim2.new(0,615,0,344), Enum.EasingDirection.In, Enum.EasingStyle.Linear, 0.2, true)
@@ -2386,7 +2414,7 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
         end
         if getgenv().OreFurnace then
             task.spawn(function()
-                if furnace then
+                if furnace and furnace.Parent then
                     ore.Position = furnace.Position + Vector3.new(0,0.5,0)
                 else
                     for i, v in pairs(myfac:GetChildren()) do
@@ -2428,7 +2456,7 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
                 repeat wait() until #myfac:GetChildren() < 6
                 repeat
                 task.wait(.75)
-                game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg))
+                game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum)
                 until #myfac:GetChildren() > 6
             end)
         end
@@ -2482,10 +2510,15 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
     end)
 
     plr.leaderstats.Cash:GetPropertyChangedSignal("Value"):Connect(function()
-        if getgenv().AutoReborn then
-            game:GetService("ReplicatedStorage").DestroyAll:InvokeServer()
-            wait(0.5)
-            game:GetService("ReplicatedStorage").Rebirth:InvokeServer()
+        if getgenv().AutoReborn and not getgenv().RebornBusy then
+            getgenv().RebornBusy = true
+            task.spawn(function()
+                game:GetService("ReplicatedStorage").DestroyAll:InvokeServer()
+                task.wait(0.5)
+                game:GetService("ReplicatedStorage").Rebirth:InvokeServer()
+                task.wait(1)
+                getgenv().RebornBusy = false
+            end)
         end
     end)
 
@@ -2515,7 +2548,7 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
                         repeat wait() until #myfac:GetChildren() < 6
                         repeat
                         task.wait(.75)
-                        game:GetService("ReplicatedStorage").Layouts:InvokeServer(unpack(layoutarg))
+                        game:GetService("ReplicatedStorage").Layouts:InvokeServer("Load", layoutNum)
                         until #myfac:GetChildren() > 6
                     end)
                 end
@@ -2523,20 +2556,10 @@ elseif game.Workspace:FindFirstChild("Tycoons") then
         end
     end)
 
-    plr.Character.Humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
-        if getgenv().Speed then
-            plr.Character.Humanoid.WalkSpeed = speed
-        end
-    end)
-
-    plr.Character.Humanoid:GetPropertyChangedSignal("JumpPower"):Connect(function()
-        if getgenv().Jump then
-            plr.Character.Humanoid.JumpPower = jump
-        end
-    end)
+    hookAttributes()
     OrionLib:Init()
 elseif game.PlaceId == 15055025587 then
-    local Rayfield = loadstring(game:HttpGet('https://raw.githubusercontent.com/ShadowrrGTHB/Shade/refs/heads/main/source.lua'))()
+    local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
     local fishbtn = workspace.Buttons.FishInPondFree
     workspace.CollectionRangePart.Size = Vector3.new(1000,0.25,1000)
     workspace.CollectionRangePart.Transparency = 1
@@ -2573,7 +2596,7 @@ elseif game.PlaceId == 15055025587 then
           FileName = "etKey", -- It is recommended to use something unique as other scripts using Rayfield may overwrite your key file
           SaveKey = true, -- The user's key will be saved, but if you change the key, they will be unable to use your script
           GrabKeyFromSite = false, -- If this is true, set Key below to the RAW site you would like Rayfield to get the key from
-          Key = {"faggotry"} -- List of keys that will be accepted by the system, can be RAW file links (pastebin, github etc) or simple strings ("hello","key22")
+          Key = {"257hub"} -- List of keys that will be accepted by the system, can be RAW file links (pastebin, github etc) or simple strings ("hello","key22")
        }
     })
     
@@ -2701,7 +2724,7 @@ elseif game.PlaceId == 15055025587 then
     
     game.Workspace.Crates.ChildAdded:Connect(function(crate)
        local primary = crate:WaitForChild("Primary")
-       if getgenv().AutoCollectCrate or getgenv().Fishing then
+       if getgenv().AutoCollectCrates or getgenv().Fishing then
            task.spawn(function()
                local originalPosition = plr.Character.HumanoidRootPart.CFrame
                local function returnPlayer()
