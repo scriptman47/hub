@@ -3339,7 +3339,7 @@ do (function()
     local c4 = Card(secDied, "Passive Training")
     Toggle(c4, { title = "Jump Power", default = true, flag = "OptJP", callback = function(v) S.jp = v end })
     Toggle(c4, { title = "Walk Speed", default = true, flag = "OptWS", callback = function(v) S.ws = v end })
-    Label(c4, { text = "While either is on, your heaviest movement\nweight is worn (checked every 10s).", color = THEME.sub,
+    Label(c4, { text = "While a farm is running, your heaviest\nmovement weight is worn for these.", color = THEME.sub,
         size = 11, wrap = true, height = ITEM_H })
 end)() end
 
@@ -6614,7 +6614,9 @@ task.spawn(function()
         -- weight stays off (that fight took the chain off every 30s and sent the farm back).
         -- (while the farm is training it puts the leg weight on itself, before its tool)
         local farmWeight = S.farmOn and (Farm.planWeight or S.farmTrain)
-        if (S.jp or S.ws) and getRoot() and not farmWeight and not travelling then
+        -- only while a farm (stats or NPCs) is running: not when you're just playing
+        local farming = S.farmOn or S.npcArea ~= nil
+        if farming and (S.jp or S.ws) and getRoot() and not farmWeight and not travelling then
             local w = bestWeight()
             local d = plrData()
             local now = d and tonumber(d.EquippedWeight) or Live.moveWeight
