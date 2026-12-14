@@ -4565,18 +4565,26 @@ do (function()
     Live.stats24 = function() return last24() end
     function last24()
         local out = blank()
+        -- a rolling 24 hours: the current hour, the 23 before it, and the part of the hour
+        -- 24h ago that's still inside the window (whole-hour buckets made it jump down an hour
+        -- every time the clock passed :00)
         local now = math.floor(os.time() / 3600)
+        local edge = 1 - (os.time() % 3600) / 3600
         for h, b in pairs(saved.hours) do
-            if now - (tonumber(h) or 0) < 24 then
-                out.time, out.ticks, out.tokens = out.time + (b.time or 0), out.ticks + (b.ticks or 0), out.tokens + (b.tokens or 0)
-                out.deathsPlayer = out.deathsPlayer + (b.deathsPlayer or 0)
-                out.deathsTraining = out.deathsTraining + (b.deathsTraining or 0)
-                out.npcKills = out.npcKills + (b.npcKills or 0)
-                out.shards = out.shards + (b.shards or 0)
-                for k, v in pairs(b.gains or {}) do out.gains[k] = (out.gains[k] or 0) + v end
-                for k, v in pairs(b.timeIn or {}) do out.timeIn[k] = (out.timeIn[k] or 0) + v end
+            local age = now - (tonumber(h) or 0)
+            local w = age < 24 and 1 or (age == 24 and edge or 0)
+            if w > 0 then
+                out.time, out.ticks, out.tokens = out.time + (b.time or 0) * w, out.ticks + (b.ticks or 0) * w, out.tokens + (b.tokens or 0) * w
+                out.deathsPlayer = out.deathsPlayer + (b.deathsPlayer or 0) * w
+                out.deathsTraining = out.deathsTraining + (b.deathsTraining or 0) * w
+                out.npcKills = out.npcKills + (b.npcKills or 0) * w
+                out.shards = out.shards + (b.shards or 0) * w
+                for k, v in pairs(b.gains or {}) do out.gains[k] = (out.gains[k] or 0) + v * w end
+                for k, v in pairs(b.timeIn or {}) do out.timeIn[k] = (out.timeIn[k] or 0) + v * w end
             end
         end
+        out.deathsPlayer, out.deathsTraining = math.floor(out.deathsPlayer + 0.5), math.floor(out.deathsTraining + 0.5)
+        out.npcKills, out.shards = math.floor(out.npcKills + 0.5), math.floor(out.shards + 0.5)
         return out
     end
 
@@ -4768,18 +4776,24 @@ do (function()
         fill(gAll, allAccounts())
     end
     task.spawn(function()
+        local tickAt = os.clock()
         while not S.Unloaded do
             task.wait(1)
-            add("time", nil, 1)
+            -- count the real time that passed (each wait runs a little over 1s, and a busy
+            -- or tabbed-out game more, so counting 1 per loop lost about an hour a day)
+            local now = os.clock()
+            local dt = math.clamp(now - tickAt, 0, 5)
+            tickAt = now
+            add("time", nil, dt)
             local k = S.farmOn and Live.trainKey
             if k == "FSBT" then
-                add("timeIn", "FS", 1); add("timeIn", "BT", 1)
+                add("timeIn", "FS", dt); add("timeIn", "BT", dt)
             elseif k then
-                add("timeIn", k, 1)
+                add("timeIn", k, dt)
             end
             -- passive MS / JF training counts too
-            if S.jp then add("timeIn", "JF", 1) end
-            if S.ws then add("timeIn", "MS", 1) end
+            if S.jp then add("timeIn", "JF", dt) end
+            if S.ws then add("timeIn", "MS", dt) end
             local d = plrData()
             local tk = d and tonumber(d.Token)
             if tk then
