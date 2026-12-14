@@ -4540,6 +4540,7 @@ do (function()
         end
     end
     Live.statsTotal = function() return saved.total end
+    Live.statsSession = function() return session end
     -- called a few seconds after each death, once it's known whether a player did it
     Live.onDeath = function(byPlayer) add(byPlayer and "deathsPlayer" or "deathsTraining", nil, 1) end
     Live.onGain = function(key, delta)
@@ -4560,7 +4561,9 @@ do (function()
         end
         return #parts > 0 and table.concat(parts, " ") or "0s"
     end
-    local function last24()
+    local last24
+    Live.stats24 = function() return last24() end
+    function last24()
         local out = blank()
         local now = math.floor(os.time() / 3600)
         for h, b in pairs(saved.hours) do
@@ -4684,15 +4687,16 @@ do (function()
         nTiles.lines = text(f, { Position = UDim2.fromOffset(4, 78), Size = UDim2.new(1, -8, 0, 44), TextSize = 11,
             TextColor3 = THEME.sub, TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, Text = "" })
     end
-    local function fillNpc(all)
-        local mine = saved.total
+    local function fillNpc(all, mine, who, sess, day)
+        mine = mine or saved.total
         nTiles[1].big.Text = formatNum(all.npcKills or 0)
-        nTiles[1].you.Text = "(you " .. formatNum(mine.npcKills or 0) .. ")"
+        nTiles[1].you.Text = "(" .. (who or "you") .. " " .. formatNum(mine.npcKills or 0) .. ")"
         nTiles[2].big.Text = formatNum(all.shards or 0)
-        nTiles[2].you.Text = "(you " .. formatNum(mine.shards or 0) .. ")"
-        local d = last24()
+        nTiles[2].you.Text = "(" .. (who or "you") .. " " .. formatNum(mine.shards or 0) .. ")"
+        local d = day or last24()
+        sess = sess or session
         nTiles.lines.Text = string.format("This session  %s NPCs  ·  %s shards\nPast 24 hours  %s NPCs  ·  %s shards",
-            formatNum(session.npcKills or 0), formatNum(session.shards or 0), formatNum(d.npcKills or 0), formatNum(d.shards or 0))
+            formatNum(sess.npcKills or 0), formatNum(sess.shards or 0), formatNum(d.npcKills or 0), formatNum(d.shards or 0))
     end
     -- every account's saved totals (stats_<UserId>.json), re-read every 30s; this account live
     local others, othersAt = blank(), -math.huge
@@ -4739,6 +4743,30 @@ do (function()
     end
     local lastToken
     local savedAt = os.clock()
+    -- fills the Stats cards: yours, or the player picked from the icons by your avatar
+    -- (their numbers come from the shared board, as of their last sync)
+    Live.refreshStats = function()
+        local v = Live.viewing
+        local them = v and v.id and Live.board and Live.board.players and Live.board.players[tostring(v.id)]
+        if them then
+            local function full(x)
+                local t = blank()
+                for k, val in pairs(type(x) == "table" and x or {}) do t[k] = val end
+                return t
+            end
+            fill(gS, full(them.session))
+            fill(g24, full(them.day))
+            fill(gT, full(them))
+            fill(gAll, allAccounts())
+            fillNpc(allAccounts(), them, "them", full(them.session), full(them.day))
+            return
+        end
+        fillNpc(allAccounts())
+        fill(gS, session)
+        fill(g24, last24())
+        fill(gT, saved.total)
+        fill(gAll, allAccounts())
+    end
     task.spawn(function()
         while not S.Unloaded do
             task.wait(1)
@@ -4758,13 +4786,7 @@ do (function()
                 if lastToken and tk > lastToken then add("tokens", nil, tk - lastToken) end
                 lastToken = tk
             end
-            if cN.frame.Visible then fillNpc(allAccounts()) end
-            if cS.frame.Visible or cT.frame.Visible or c24.frame.Visible or cAll.frame.Visible then
-                fill(gS, session)
-                fill(g24, last24())
-                fill(gT, saved.total)
-                fill(gAll, allAccounts())
-            end
+            Live.refreshStats()
             if os.clock() - savedAt > 10 or Live.saveStatsNow then
                 Live.saveStatsNow = nil
                 savedAt = os.clock()
@@ -4879,6 +4901,7 @@ do (function()
     local popupOpen = false
     local function setViewing(entry)
         Live.viewing = entry
+        if Live.refreshStats then task.defer(Live.refreshStats) end
         if entry then
             Live.infoAvatar.Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(entry.id) .. "&w=48&h=48"
             local mins = entry.at and math.floor((os.time() - entry.at) / 60) or nil
@@ -4895,7 +4918,7 @@ do (function()
         local entries = { { id = player.UserId, me = true } }
         for id, p in pairs(Live.board and Live.board.players or {}) do
             if tonumber(id) ~= player.UserId and type(p) == "table" then
-                table.insert(entries, { id = tonumber(id), now = p.now, at = p.at })
+                table.insert(entries, { id = tonumber(id), now = p.now, at = p.at, data = p })
             end
         end
         for i, e in ipairs(entries) do
@@ -4975,6 +4998,16 @@ do (function()
                             gains = t.gains, deathsPlayer = t.deathsPlayer, deathsTraining = t.deathsTraining,
                             npcKills = t.npcKills, shards = t.shards,
                         }
+                        -- this session and the past 24 hours too, so the Stats cards can show them
+                        local function slim(x)
+                            if type(x) ~= "table" then return nil end
+                            return { time = x.time, ticks = x.ticks, tokens = x.tokens, gains = x.gains,
+                                deathsPlayer = x.deathsPlayer, deathsTraining = x.deathsTraining,
+                                npcKills = x.npcKills, shards = x.shards }
+                        end
+                        local me = board.players[tostring(player.UserId)]
+                        me.session = slim(Live.statsSession and Live.statsSession())
+                        me.day = slim(Live.stats24 and Live.stats24())
                     end
                     local file = enc64(crypt(HttpService:JSONEncode(board), tok))
                     local r = call("PUT", tok, { message = "update", content = enc64(file), sha = sha })
