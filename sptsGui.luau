@@ -1088,7 +1088,27 @@ local function text(parent, props)
         TextTruncate = Enum.TextTruncate.AtEnd, Parent = parent,
     }
     for k, v in pairs(props) do base[k] = v end
-    return create("TextLabel", base)
+    local lbl = create("TextLabel", base)
+    -- one-line labels shrink their text (down to 9) to fit instead of cutting it to "..."
+    if not base.TextWrapped and not base.TextScaled then
+        local max = base.TextSize
+        local TS = game:GetService("TextService")
+        local function fit()
+            local w = lbl.AbsoluteSize.X
+            if w < 4 or lbl.Text == "" then return end
+            local size = max
+            while size > 9 do
+                local ok, b = pcall(TS.GetTextSize, TS, lbl.Text, size, lbl.Font, Vector2.new(10000, 100))
+                if not ok or b.X <= w then break end
+                size = size - 1
+            end
+            if lbl.TextSize ~= size then lbl.TextSize = size end
+        end
+        lbl:GetPropertyChangedSignal("Text"):Connect(fit)
+        lbl:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit)
+        task.defer(fit)
+    end
+    return lbl
 end
 
 local gui = create("ScreenGui", {
@@ -1828,7 +1848,8 @@ end
 
 local function Slider(card, o)
     local f = itemBase(card)
-    text(f, { Position = UDim2.fromOffset(12, 2), Size = UDim2.new(1, -80, 0, 16), Text = o.title, TextSize = 12 })
+    local titleLbl = text(f, { Position = UDim2.fromOffset(12, 2), Size = UDim2.new(1, -80, 0, 16), Text = o.title, TextSize = 12,
+        TextTruncate = Enum.TextTruncate.AtEnd })
     local valLbl = text(f, {
         AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -12, 0, 2), Size = UDim2.fromOffset(60, 16),
         TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = THEME.accent, Font = Enum.Font.GothamBold, TextSize = 12,
@@ -1853,6 +1874,13 @@ local function Slider(card, o)
         fill.Size = UDim2.fromScale(a, 1)
         knob.Position = UDim2.fromScale(a, 0.5)
         valLbl.Text = o.format and o.format(v) or tostring(v)
+        -- the value gets the room it needs (e.g. "only at NPCs"), the title the rest
+        local ok, size = pcall(function()
+            return game:GetService("TextService"):GetTextSize(valLbl.Text, 12, Enum.Font.GothamBold, Vector2.new(1000, 16))
+        end)
+        local w = ok and math.ceil(size.X) + 4 or 60
+        valLbl.Size = UDim2.fromOffset(math.max(w, 30), 16)
+        titleLbl.Size = UDim2.new(1, -(math.max(w, 30) + 30), 0, 16)
         if o.callback then task.spawn(o.callback, v) end
     end
     function h:Get() return self.value end
