@@ -3172,8 +3172,8 @@ local NPC_SPOTS = {
     [6] = V3(856, 2677, -2865),
     [7] = V3(1078, 241, -2170),
     [8] = V3(925, 248, -2398),   -- hits area 7 + 8 together
-    [9] = V3(-2239, 244, -1882),
-    [10] = V3(-2009, 245, -1878), -- Overlord, under the volcano (game's own spawn centre)
+    [9] = V3(-2311, 241, -1850),  -- inside the wall (noclip holds you there)
+    [10] = V3(-1720, 244, -1871), -- Overlord: inside the wall
 }
 
 local function ParseAreaCode(spawnInstance)
