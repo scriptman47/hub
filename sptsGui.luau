@@ -1316,16 +1316,18 @@ local function setThumb(holder, source, forceVisible)
                 inst.Archivable = false
             end
             if c then
-                -- characters: chains (and other weights) are held on with ropes/beams to points
-                -- around you, which a preview draws as long lines - drop those and any piece
-                -- far from the body
-                local hrp = c:IsA("Model") and c:FindFirstChild("HumanoidRootPart")
-                if hrp then
-                    for _, d in ipairs(c:GetDescendants()) do
-                        if d:IsA("Constraint") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("ParticleEmitter") then
-                            d:Destroy()
-                        elseif d:IsA("BasePart") and d ~= hrp and (d.Position - hrp.Position).Magnitude > 9 then
-                            d:Destroy()
+                -- characters: a held tool's plain block "Handle" (the chain's grip) is just a
+                -- grey box in a preview; in game it's hidden or covered. Hide plain blocks inside
+                -- tools that have no mesh or picture on them.
+                if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
+                    for _, t in ipairs(c:GetChildren()) do
+                        if t:IsA("Tool") then
+                            for _, d in ipairs(t:GetDescendants()) do
+                                if d:IsA("Part") and not d:FindFirstChildWhichIsA("DataModelMesh")
+                                    and not d:FindFirstChildWhichIsA("Decal") and d.Material ~= Enum.Material.Neon then
+                                    d.Transparency = 1
+                                end
+                            end
                         end
                     end
                 end
