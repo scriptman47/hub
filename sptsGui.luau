@@ -1320,6 +1320,15 @@ local function setThumb(holder, source, forceVisible)
                 -- grey box in a preview; in game it's hidden or covered. Hide plain blocks inside
                 -- tools that have no mesh or picture on them.
                 if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
+                    -- the chain weight is a plain 4x1x2 block called "Chains" that only carries
+                    -- the chain beams; in a preview it's a grey box over the chest
+                    for _, d in ipairs(c:GetDescendants()) do
+                        if d:IsA("BasePart") and (d.Name == "Chains" or d:FindFirstChildWhichIsA("Beam"))
+                            and not d:FindFirstChildWhichIsA("DataModelMesh") and d.Name ~= "HumanoidRootPart"
+                            and not d.Parent:IsA("Accessory") then
+                            d.Transparency = 1
+                        end
+                    end
                     for _, t in ipairs(c:GetChildren()) do
                         if t:IsA("Tool") then
                             for _, d in ipairs(t:GetDescendants()) do
