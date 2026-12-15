@@ -3678,24 +3678,24 @@ do (function()
     local huds = {}
     function Live.makeHud(order)
         local f = create("Frame", {
-            AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -90),
-            Size = UDim2.fromOffset(360, 70), BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08,
+            AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -130),
+            Size = UDim2.fromOffset(460, 96), BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08,
             Visible = false, ZIndex = 30, Parent = gui,
         }, { corner(12) })
         local st = stroke(THEME.accent, 0.3, 1.5)
         st.Parent = f
-        local h = { frame = f, order = order, shown = false, closed = false, y = -90 }
-        h.title = text(f, { Position = UDim2.fromOffset(14, 8), Size = UDim2.new(1, -50, 0, 12), TextSize = 10,
+        local h = { frame = f, order = order, shown = false, closed = false, y = -130 }
+        h.title = text(f, { Position = UDim2.fromOffset(18, 11), Size = UDim2.new(1, -60, 0, 14), TextSize = 12,
             Font = Enum.Font.GothamBold, TextColor3 = THEME.accent, Text = "", ZIndex = 31 })
-        h.status = text(f, { Position = UDim2.fromOffset(14, 22), Size = UDim2.new(1, -28, 0, 20), TextSize = 15,
+        h.status = text(f, { Position = UDim2.fromOffset(18, 30), Size = UDim2.new(1, -36, 0, 26), TextSize = 20,
             Font = Enum.Font.GothamBold, TextColor3 = THEME.text, Text = "", ZIndex = 31 })
-        h.stats = text(f, { Position = UDim2.fromOffset(14, 46), Size = UDim2.new(1, -28, 0, 14), TextSize = 11,
+        h.stats = text(f, { Position = UDim2.fromOffset(18, 64), Size = UDim2.new(1, -36, 0, 18), TextSize = 14,
             TextColor3 = THEME.sub, Text = "", ZIndex = 31 })
         local x = create("TextButton", {
-            AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8), Size = UDim2.fromOffset(20, 20),
-            BackgroundColor3 = THEME.item, Text = "X", Font = Enum.Font.GothamBold, TextSize = 11,
+            AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10), Size = UDim2.fromOffset(26, 26),
+            BackgroundColor3 = THEME.item, Text = "X", Font = Enum.Font.GothamBold, TextSize = 13,
             TextColor3 = THEME.sub, AutoButtonColor = true, ZIndex = 32, Parent = f,
-        }, { corner(10) })
+        }, { corner(13) })
         x.MouseButton1Click:Connect(function() h.closed = true end)
         function h:paint()
             st.Color = THEME.accent
@@ -3715,8 +3715,8 @@ do (function()
             table.sort(huds, function(a, b) return a.order < b.order end)
             for _, h in ipairs(huds) do
                 local want = h.want and not h.closed
-                local y = want and top or -90
-                if want then top = top + 78 end
+                local y = want and top or -130
+                if want then top = top + 104 end
                 if want and not h.frame.Visible then h.frame.Visible = true end
                 if math.abs(y - h.y) > 1 then
                     h.y = y
