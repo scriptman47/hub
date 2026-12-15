@@ -2982,6 +2982,22 @@ local function startFlying()
 end
 Live.startFlying = startFlying
 
+-- land: the game's own jump handler ends flight, but only with Meditate put away
+function Live.stopFlying()
+    if not (gameG and gameG.Flying == true) then return true end
+    local char = player.Character
+    local m = char and char:FindFirstChild("Meditate")
+    if m and player:FindFirstChild("Backpack") then m.Parent = player.Backpack; task.wait(0.2) end
+    local handler = findJumpHandler()
+    if handler then
+        pcall(handler)
+    elseif type(keypress) == "function" then
+        keypress(0x20) task.wait(0.05) keyrelease(0x20)
+    end
+    task.wait(0.3)
+    return not (gameG and gameG.Flying == true)
+end
+
 local function restoreLoadout(character, l)
     if not l then return end
     if l.flying then startFlying() end
@@ -6019,7 +6035,7 @@ task.spawn(function()
                             end
                         else
                             local flying = gameG and gameG.Flying == true
-                            if canFly() and not flying and os.clock() - (Farm.lastFlyTry or 0) > 4 then
+                            if S.flyMeditate and canFly() and not flying and os.clock() - (Farm.lastFlyTry or 0) > 4 then
                                 local char = player.Character
                                 local m = char and char:FindFirstChild("Meditate")
                                 if m and player:FindFirstChild("Backpack") then m.Parent = player.Backpack end
@@ -6057,6 +6073,14 @@ task.spawn(function()
                     if plan.weight and not plan.tool and Farm.weightSent ~= plan.id then
                         fire(plan.weight[1], plan.weight[2])
                         Farm.weightSent = plan.id
+                    end
+                    -- still flying from a Fly trip (or a respawn putting flight back) but this spot
+                    -- shouldn't fly (Fly & meditate is off): land first
+                    if S.farmTrain and not plan.fly and gameG and gameG.Flying == true
+                        and os.clock() - (Farm.lastLandTry or 0) > 4 then
+                        Farm.lastLandTry = os.clock()
+                        Farm.meditating = false
+                        Live.stopFlying()
                     end
                     if S.farmTrain and plan.fly and not (gameG and gameG.Flying == true) then
                         -- the game won't start flight with Meditate out, so put it away, then fly
