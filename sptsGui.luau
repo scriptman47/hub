@@ -1316,30 +1316,6 @@ local function setThumb(holder, source, forceVisible)
                 inst.Archivable = false
             end
             if c then
-                -- characters: a held tool's plain block "Handle" (the chain's grip) is just a
-                -- grey box in a preview; in game it's hidden or covered. Hide plain blocks inside
-                -- tools that have no mesh or picture on them.
-                if c:IsA("Model") and c:FindFirstChildOfClass("Humanoid") then
-                    -- the chain weight is a plain 4x1x2 block called "Chains" that only carries
-                    -- the chain beams; in a preview it's a grey box over the chest
-                    for _, d in ipairs(c:GetDescendants()) do
-                        if d:IsA("BasePart") and (d.Name == "Chains" or d:FindFirstChildWhichIsA("Beam"))
-                            and not d:FindFirstChildWhichIsA("DataModelMesh") and d.Name ~= "HumanoidRootPart"
-                            and not d.Parent:IsA("Accessory") then
-                            d.Transparency = 1
-                        end
-                    end
-                    for _, t in ipairs(c:GetChildren()) do
-                        if t:IsA("Tool") then
-                            for _, d in ipairs(t:GetDescendants()) do
-                                if d:IsA("Part") and not d:FindFirstChildWhichIsA("DataModelMesh")
-                                    and not d:FindFirstChildWhichIsA("Decal") and d.Material ~= Enum.Material.Neon then
-                                    d.Transparency = 1
-                                end
-                            end
-                        end
-                    end
-                end
                 c.Parent = clone
             end
         end
@@ -1388,9 +1364,14 @@ local function setThumb(holder, source, forceVisible)
                 end
                 if forceVisible then
                     -- invisible players: make the copy solid again (but keep the root part hidden)
-                    if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" and d.Transparency >= 0.3 then
+                    -- only body parts and accessories: the BT weight's MainPart is meant to be
+                    -- invisible (that was the grey box over the chest)
+                    local owner = d.Parent
+                    local bodyish = owner and (owner:FindFirstChildOfClass("Humanoid") or owner:IsA("Accessory"))
+                    if d:IsA("BasePart") and bodyish and d.Name ~= "HumanoidRootPart" and d.Transparency >= 0.3
+                        and not d:GetAttribute("PreviewHidden") then
                         d.Transparency = 0
-                    elseif d:IsA("Decal") and d.Transparency >= 0.3 then
+                    elseif d:IsA("Decal") and d.Transparency >= 0.3 and owner and owner:IsA("BasePart") and owner.Name == "Head" then
                         d.Transparency = 0
                     end
                 end
