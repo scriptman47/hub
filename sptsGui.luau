@@ -3208,7 +3208,7 @@ local NPC_SPOTS = {
     [5] = V3(-2305, 246, 1412),
     [6] = V3(856, 2677, -2865),
     [7] = V3(1078, 241, -2170),
-    [8] = V3(845, 248, -2526),
+    [8] = V3(980, 248, -2608),    -- inside the volcanic spire: all 3 spawns ahead (~22°), 150-220 studs
     [9] = V3(-2227, 246, -1670),  -- inside the north rock wall, in line with both spawns
     [10] = V3(-1720, 244, -1871), -- Overlord: inside the wall
 }
@@ -3759,8 +3759,8 @@ do (function()
     Toggle(c2b, { title = "Farm HUD at top of screen", default = true, flag = "npcHud", callback = function(v) S.npcHud = v end })
     Toggle(c2b, { title = "Auto press C", default = false, flag = "keyC", callback = function(v) S.keyC = v end })
     Toggle(c2b, { title = "Auto press F", default = false, flag = "keyF", callback = function(v) S.keyF = v end })
-    Label(c2b, { text = "Only needed for skills not covered by\nthe Attacks card. Needs the game focused.",
-        color = THEME.sub, size = 10, wrap = true })
+    -- off: always fire straight at the area's aim point (looks like a parked macro)
+    Toggle(c2b, { title = "Turn to NPCs off the line", default = false, flag = "npcReaim", callback = function(v) S.npcReaim = v end })
 
     local c3 = Card(secNpc, "Shops")
     Button(c3, { title = "Open Shard Shop", sub = "Spend shards", callback = function() openFrame("CraftFrame") end })
@@ -6378,10 +6378,10 @@ task.spawn(function()
                             end
                         end
                     end
-                    if aim and onLine > 0 then
+                    if aim and (onLine > 0 or (nearest and not S.npcReaim)) then
                         attackAt(aim)
                         npcStatusLbl:Set(string.format("Spamming R at the spawn  ·  %d NPC%s in line", onLine, onLine == 1 and "" or "s"))
-                    elseif aim and nearest and S.npcReaim ~= false then
+                    elseif aim and nearest and S.npcReaim then
                         attackAt(nearest.r.Position)
                         npcStatusLbl:Set(string.format("Aimed at %s %dm (off the line)", nearest.m.Name, math.floor(nearest.d)))
                     elseif #targets > 0 then
