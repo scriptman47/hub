@@ -3209,7 +3209,7 @@ local NPC_SPOTS = {
     [6] = V3(856, 2677, -2865),
     [7] = V3(1078, 241, -2170),
     [8] = V3(845, 248, -2526),
-    [9] = V3(-2311, 241, -1850),  -- inside the wall (noclip holds you there)
+    [9] = V3(-2227, 246, -1670),  -- inside the north rock wall, in line with both spawns
     [10] = V3(-1720, 244, -1871), -- Overlord: inside the wall
 }
 
@@ -6128,6 +6128,39 @@ end)() end
 do (function() -- (scoped: keeps these helpers out of the top-level local limit)
 -- Spot mode targets: the nearest NPC, plus the nearest one on the OTHER side of
 -- you (e.g. the t8 spot sits between area 7 and area 8 groups).
+-- Where to "hold the mouse" in each area, like a macro spamming R at one spot: the middle of
+-- the area's spawn points (from the game's MonsterSpawns), or a set point where the spot was
+-- picked to line the spawns up (area 9: aim at the far spawn, the near one is on the way).
+local NPC_AIM = {
+    [9] = V3(-2227, 245, -1907),
+}
+local aimCache = {}
+local function areaAim(area)
+    if NPC_AIM[area] then return NPC_AIM[area] end
+    if aimCache[area] then return aimCache[area] end
+    local folder = MonsterSpawnsFolder:FindFirstChild(tostring(area))
+    if not folder then return nil end
+    local sum, n, centre = Vector3.zero, 0, nil
+    for _, d in ipairs(folder:GetDescendants()) do
+        if d:IsA("BasePart") then
+            if d.Name == "CenterPart" then centre = d.Position else sum += d.Position; n += 1 end
+        end
+    end
+    aimCache[area] = n > 0 and sum / n or centre
+    return aimCache[area]
+end
+
+-- how far an NPC is from the line of fire (spot -> aim, carried on to full range)
+local function offLine(spot, aim, p)
+    local dir = aim - spot
+    dir = Vector3.new(dir.X, 0, dir.Z)
+    if dir.Magnitude < 1 then return (p - aim).Magnitude end
+    dir = dir.Unit
+    local rel = Vector3.new(p.X - spot.X, 0, p.Z - spot.Z)
+    local along = math.clamp(rel:Dot(dir), 0, FIREBALL_RANGE)
+    return (rel - dir * along).Magnitude
+end
+
 local function spotTargets(fromPos)
     local list = {}
     for _, m in ipairs(MonstersFolder:GetChildren()) do
@@ -6319,13 +6352,39 @@ task.spawn(function()
                 local spot = NPC_SPOTS[area]
                 if spot then
                     Noclip.set("npcSpot", true)
-                    if (root.Position - spot).Magnitude > 4 then root.CFrame = CFrame.new(spot) end
+                    local aim = areaAim(area)
+                    -- always facing the aim point, like someone parked with the mouse on one spot
+                    local face = aim and CFrame.lookAt(spot, Vector3.new(aim.X, spot.Y, aim.Z)) or CFrame.new(spot)
+                    if (root.Position - spot).Magnitude > 4 or (aim and root.CFrame.LookVector:Dot(face.LookVector) < 0.98) then
+                        root.CFrame = face
+                    end
                     root.Anchored = false
                     root.AssemblyLinearVelocity = Vector3.zero
                     setHold(root, true)
                     anchoredBySpot = true
                     local targets = spotTargets(spot)
-                    if #targets > 0 then
+                    -- macro style: keep firing at the one aim point while any NPC is on (or near)
+                    -- that line of fire; only turn to aim at an NPC when none is
+                    local onLine, nearest = 0, nil
+                    if aim then
+                        for _, m in ipairs(MonstersFolder:GetChildren()) do
+                            local alive, r = npcAlive(m)
+                            if alive and (r.Position - spot).Magnitude <= FIREBALL_RANGE then
+                                local off = offLine(spot, aim, r.Position)
+                                if off <= 30 then onLine += 1 end
+                                if not nearest or (r.Position - spot).Magnitude < nearest.d then
+                                    nearest = { m = m, r = r, d = (r.Position - spot).Magnitude }
+                                end
+                            end
+                        end
+                    end
+                    if aim and onLine > 0 then
+                        attackAt(aim)
+                        npcStatusLbl:Set(string.format("Spamming R at the spawn  ·  %d NPC%s in line", onLine, onLine == 1 and "" or "s"))
+                    elseif aim and nearest and S.npcReaim ~= false then
+                        attackAt(nearest.r.Position)
+                        npcStatusLbl:Set(string.format("Aimed at %s %dm (off the line)", nearest.m.Name, math.floor(nearest.d)))
+                    elseif #targets > 0 then
                         local names = {}
                         -- one cast at a time like the real key; alternate sides when there are two groups
                         spotTurn = spotTurn % #targets + 1
@@ -6345,7 +6404,8 @@ task.spawn(function()
                             for _, c in ipairs(getSpawnCenters()) do
                                 if c[1] == area and (c[2] - spot).Magnitude <= FIREBALL_RANGE then table.insert(pts, c[2]) end
                             end
-                            if #pts > 0 and attackAt(pts[math.random(#pts)]) then Farm.fbSpamAt = os.clock() end
+                            local aimAt = areaAim(area) or (#pts > 0 and pts[math.random(#pts)])
+                            if aimAt and attackAt(aimAt) then Farm.fbSpamAt = os.clock() end
                         end
                         npcStatusLbl:Set(string.format("No NPC up - fireballing spawns (%d%%)", S.fbSpam))
                     else
