@@ -3208,7 +3208,7 @@ local NPC_SPOTS = {
     [5] = V3(-2305, 246, 1412),
     [6] = V3(856, 2677, -2865),
     [7] = V3(1078, 241, -2170),
-    [8] = V3(980, 248, -2608),    -- inside the volcanic spire: all 3 spawns ahead (~22°), 150-220 studs
+    [8] = V3(845, 248, -2526),    -- (alt, all 3 spawns ahead: inside the volcanic spire, 980, 248, -2608)
     [9] = V3(-2227, 246, -1670),  -- inside the north rock wall, in line with both spawns
     [10] = V3(-1720, 244, -1871), -- Overlord: inside the wall
 }
