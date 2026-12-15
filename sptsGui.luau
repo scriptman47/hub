@@ -1884,7 +1884,16 @@ end
 
 local function Cycle(card, o)
     local f = itemBase(card)
-    text(f, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -140, 1, 0), Text = o.title })
+    -- the value box is as wide as the longest value (e.g. "Spot + Fireball" was cut to "Spot +...")
+    local valW = 78
+    for _, v in ipairs(o.values) do
+        local ok, size = pcall(function()
+            return game:GetService("TextService"):GetTextSize(tostring(v), 12, Enum.Font.GothamBold, Vector2.new(1000, 20))
+        end)
+        if ok then valW = math.max(valW, math.ceil(size.X) + 10) end
+    end
+    valW = math.min(valW, 130)
+    text(f, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -(valW + 74), 1, 0), Text = o.title })
     local function arrowBtn(txt, x)
         return create("TextButton", {
             AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, x, 0.5, 0), Size = UDim2.fromOffset(22, 22),
@@ -1894,10 +1903,10 @@ local function Cycle(card, o)
     end
     local right = arrowBtn(">", -8)
     local valLbl = text(f, {
-        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -34, 0.5, 0), Size = UDim2.fromOffset(78, 20),
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -34, 0.5, 0), Size = UDim2.fromOffset(valW, 20),
         TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = THEME.accent, Font = Enum.Font.GothamBold, TextSize = 12,
     })
-    local left = arrowBtn("<", -116)
+    local left = arrowBtn("<", -(valW + 38))
     local h = { index = 1 }
     function h:Set(v)
         local idx = table.find(o.values, v) or table.find(o.values, tostring(v)) or 1
