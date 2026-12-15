@@ -3710,7 +3710,9 @@ do (function()
             task.wait(0.1)
             local top = 10
             if UI.dockAtTop and UI.open then
-                top = math.max(10, dock.AbsolutePosition.Y + dock.AbsoluteSize.Y + 8)
+                -- the menu sits at y = 0 and is DOCK_H tall (AbsolutePosition leaves out the top bar
+                -- inset, which put the card over the menu)
+                top = DOCK_H + 10
             end
             table.sort(huds, function(a, b) return a.order < b.order end)
             for _, h in ipairs(huds) do
