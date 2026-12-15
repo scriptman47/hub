@@ -1315,7 +1315,22 @@ local function setThumb(holder, source, forceVisible)
                 c = inst:Clone()
                 inst.Archivable = false
             end
-            if c then c.Parent = clone end
+            if c then
+                -- characters: chains (and other weights) are held on with ropes/beams to points
+                -- around you, which a preview draws as long lines - drop those and any piece
+                -- far from the body
+                local hrp = c:IsA("Model") and c:FindFirstChild("HumanoidRootPart")
+                if hrp then
+                    for _, d in ipairs(c:GetDescendants()) do
+                        if d:IsA("Constraint") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("ParticleEmitter") then
+                            d:Destroy()
+                        elseif d:IsA("BasePart") and d ~= hrp and (d.Position - hrp.Position).Magnitude > 9 then
+                            d:Destroy()
+                        end
+                    end
+                end
+                c.Parent = clone
+            end
         end
         -- fire / glow is particles in the game, which previews can't draw: stand-in neon shapes
         if type(source) == "table" and source.fakes then
