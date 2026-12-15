@@ -3180,7 +3180,7 @@ local NPC_SPOTS = {
     [5] = V3(-2305, 246, 1412),
     [6] = V3(856, 2677, -2865),
     [7] = V3(1078, 241, -2170),
-    [8] = V3(925, 248, -2398),   -- hits area 7 + 8 together
+    [8] = V3(845, 248, -2526),
     [9] = V3(-2311, 241, -1850),  -- inside the wall (noclip holds you there)
     [10] = V3(-1720, 244, -1871), -- Overlord: inside the wall
 }
@@ -3653,7 +3653,10 @@ do (function()
         Live.npcStatus = t
         return rawSet(self, t)
     end
-    Toggle(c1, { title = "Farm HUD at top of screen", default = true, flag = "npcHud", callback = function(v) S.npcHud = v end })
+    -- 0% = only fireball when an NPC is up (as before); up to 100% = keep fireballing the spawns
+    Slider(c1, { title = "Fireball when no NPC is up", min = 0, max = 100, step = 10, default = 0, flag = "fbSpam",
+        format = function(v) return v == 0 and "only at NPCs" or (v >= 100 and "spam" or v .. "%") end,
+        callback = function(v) S.fbSpam = v end })
 
     -- NPC farm HUD: status, runtime, kills / shards this run. X hides it until the farm is
     -- started again.
@@ -3724,7 +3727,8 @@ do (function()
     Toggle(c2, { title = "Auto Fireball (at mouse)", flag = "rspam", callback = function(v) S.rspam = v end })
     Toggle(c2, { title = "Soul Attack (main quest 12)", default = false, flag = "skSoul", callback = function(v) S.skSoul = v end })
 
-    local c2b = Card(secNpc, "Key Presses")
+    local c2b = Card(secNpc, "More Options")
+    Toggle(c2b, { title = "Farm HUD at top of screen", default = true, flag = "npcHud", callback = function(v) S.npcHud = v end })
     Toggle(c2b, { title = "Auto press C", default = false, flag = "keyC", callback = function(v) S.keyC = v end })
     Toggle(c2b, { title = "Auto press F", default = false, flag = "keyF", callback = function(v) S.keyF = v end })
     Label(c2b, { text = "Only needed for skills not covered by\nthe Attacks card. Needs the game focused.",
@@ -5478,7 +5482,7 @@ do (function()
         local LAYOUT = {
             { secFarm, "Farm", { "Stat Autofarm", "Autofarm Options", "Farm Travel", "Body Toughness",
                 "Weights & Safety", "Passive Training" } },
-            { secNpc, "NPCs", { "NPC Autofarm", "Attacks", "Key Presses" } },
+            { secNpc, "NPCs", { "NPC Autofarm", "Attacks", "More Options" } },
             { secShards, "Rewards", { "Auto Quests", "Auto Claim", "Shard Goal", "Open Packs", "Presence Hunt", "Shops" } },
             { secDied, "Safety", { "Teleport on Death", "After Dying", "Player Watch", "Quiet Servers" } },
             { secTp, "Teleports", {} },
@@ -6304,6 +6308,18 @@ task.spawn(function()
                             table.insert(names, string.format("%s %dm", t.m.Name, math.floor(t.d)))
                         end
                         npcStatusLbl:Set("Fireball: " .. table.concat(names, ", "))
+                    elseif (S.fbSpam or 0) > 0 then
+                        -- nothing up: fire at the area's spawn points anyway, more often the higher
+                        -- the slider (100% = every time the skill is ready)
+                        local every = 3 * (1 - S.fbSpam / 100)
+                        if os.clock() - (Farm.fbSpamAt or 0) >= every then
+                            local pts = {}
+                            for _, c in ipairs(getSpawnCenters()) do
+                                if c[1] == area and (c[2] - spot).Magnitude <= FIREBALL_RANGE then table.insert(pts, c[2]) end
+                            end
+                            if #pts > 0 and attackAt(pts[math.random(#pts)]) then Farm.fbSpamAt = os.clock() end
+                        end
+                        npcStatusLbl:Set(string.format("No NPC up - fireballing spawns (%d%%)", S.fbSpam))
                     else
                         npcStatusLbl:Set("No NPC within " .. FIREBALL_RANGE .. " studs")
                     end
