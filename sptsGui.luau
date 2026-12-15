@@ -3666,6 +3666,7 @@ do (function()
     Toggle(c2, { title = "Sphere Punch / fireball", default = true, flag = "keyR", callback = function(v) S.keyR = v end })
     Toggle(c2, { title = "Bullet Punch", default = true, flag = "skBullet", callback = function(v) S.skBullet = v end })
     Toggle(c2, { title = "Auto Fireball (at mouse)", flag = "rspam", callback = function(v) S.rspam = v end })
+    Toggle(c2, { title = "Soul Attack (main quest 12)", default = false, flag = "skSoul", callback = function(v) S.skSoul = v end })
 
     local c2b = Card(secNpc, "Key Presses")
     Toggle(c2b, { title = "Auto press C", default = false, flag = "keyC", callback = function(v) S.keyC = v end })
@@ -6093,6 +6094,60 @@ local function attackAt(pos)
     if S.keyC or S.keyF or S.skPunch then pressKeys() end
     return fired
 end
+
+-- Soul Attack on NPCs, like holding the key: start on the nearest NPC in reach, keep it going
+-- (facing it) until it dies or leaves reach, then let go. Reach is the game's: PP / 10,000
+-- studs, at most 500. Needs main quest 12.
+task.spawn(function()
+    local active = nil
+    local function stop()
+        if active then
+            fire("Skill_SoulAttack_End")
+            active = nil
+        end
+    end
+    while not S.Unloaded do
+        task.wait(0.2)
+        local d = plrData()
+        local root = getRoot()
+        local qn = d and d.QuestData and d.QuestData.MainQuest and d.QuestData.MainQuest.No or 0
+        if not (S.skSoul and S.npcArea and root and qn >= 12 and not S.questBusy) then
+            stop()
+            continue
+        end
+        local reach = math.min(500, (tonumber(d.PsychicPower) or 0) / 10000)
+        if active then
+            local alive, r = npcAlive(active.m)
+            if not alive or (r.Position - root.Position).Magnitude > reach or os.clock() - active.t > 20 then
+                stop()
+            else
+                -- the game turns you to face your soul-attack target every frame
+                local look = Vector3.new(r.Position.X, root.Position.Y, r.Position.Z)
+                if (look - root.Position).Magnitude > 1 then
+                    root.CFrame = CFrame.lookAt(root.Position, look)
+                end
+            end
+        else
+            local cd = d.Inventory and d.Inventory.x2SkillSpeed and 0.5 or 1
+            if os.clock() - (Farm.soulAt or 0) >= cd then
+                local best, bestD
+                for _, m in ipairs(MonstersFolder:GetChildren()) do
+                    local alive, r = npcAlive(m)
+                    if alive then
+                        local dd = (r.Position - root.Position).Magnitude
+                        if dd <= reach and (not bestD or dd < bestD) then best, bestD = m, dd end
+                    end
+                end
+                if best then
+                    Farm.soulAt = os.clock()
+                    fire("Skill_SoulAttack_NPC", best.HumanoidRootPart)
+                    active = { m = best, t = os.clock() }
+                end
+            end
+        end
+    end
+    stop()
+end)
 
 -- Free FS while fighting NPCs: hold the dumbbell (heaviest your FS allows) and keep pumping it.
 -- Leg weight goes on first, since putting a weight on puts your held tool away.
