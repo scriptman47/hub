@@ -2462,6 +2462,7 @@ end
 -- Let go anywhere else and it goes back to the bottom.
 function UI.setDockTop(top, instant)
     dockAtTop = top
+    UI.dockAtTop = top
     if top then
         dock.AnchorPoint = Vector2.new(0.5, 0)
         OPEN_POS = UDim2.new(0.5, 0, 0, 0)
@@ -3663,6 +3664,100 @@ do (function()
     rebuild()
 end)() end
 
+-- ===== Farm HUDs (top of screen) =====
+-- One card per farm (stats / NPCs). They stack at the top of the screen, and slide down
+-- below the menu when it's clipped to the top (and back up when it closes or moves away).
+do (function()
+    local huds = {}
+    function Live.makeHud(order)
+        local f = create("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -90),
+            Size = UDim2.fromOffset(360, 70), BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08,
+            Visible = false, ZIndex = 30, Parent = gui,
+        }, { corner(12) })
+        local st = stroke(THEME.accent, 0.3, 1.5)
+        st.Parent = f
+        local h = { frame = f, order = order, shown = false, closed = false, y = -90 }
+        h.title = text(f, { Position = UDim2.fromOffset(14, 8), Size = UDim2.new(1, -50, 0, 12), TextSize = 10,
+            Font = Enum.Font.GothamBold, TextColor3 = THEME.accent, Text = "", ZIndex = 31 })
+        h.status = text(f, { Position = UDim2.fromOffset(14, 22), Size = UDim2.new(1, -28, 0, 20), TextSize = 15,
+            Font = Enum.Font.GothamBold, TextColor3 = THEME.text, Text = "", ZIndex = 31 })
+        h.stats = text(f, { Position = UDim2.fromOffset(14, 46), Size = UDim2.new(1, -28, 0, 14), TextSize = 11,
+            TextColor3 = THEME.sub, Text = "", ZIndex = 31 })
+        local x = create("TextButton", {
+            AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8), Size = UDim2.fromOffset(20, 20),
+            BackgroundColor3 = THEME.item, Text = "X", Font = Enum.Font.GothamBold, TextSize = 11,
+            TextColor3 = THEME.sub, AutoButtonColor = true, ZIndex = 32, Parent = f,
+        }, { corner(10) })
+        x.MouseButton1Click:Connect(function() h.closed = true end)
+        function h:paint()
+            st.Color = THEME.accent
+            h.title.TextColor3 = THEME.accent
+        end
+        table.insert(huds, h)
+        return h
+    end
+    -- layout: visible cards stack from the top; below the menu while it's open at the top
+    task.spawn(function()
+        while not S.Unloaded do
+            task.wait(0.1)
+            local top = 10
+            if UI.dockAtTop and UI.open then
+                top = math.max(10, dock.AbsolutePosition.Y + dock.AbsoluteSize.Y + 8)
+            end
+            table.sort(huds, function(a, b) return a.order < b.order end)
+            for _, h in ipairs(huds) do
+                local want = h.want and not h.closed
+                local y = want and top or -90
+                if want then top = top + 78 end
+                if want and not h.frame.Visible then h.frame.Visible = true end
+                if math.abs(y - h.y) > 1 then
+                    h.y = y
+                    TweenService:Create(h.frame, TweenInfo.new(0.35, Enum.EasingStyle.Quart),
+                        { Position = UDim2.new(0.5, 0, 0, y) }):Play()
+                    if not want then
+                        task.delay(0.36, function() if h.y < 0 then h.frame.Visible = false end end)
+                    end
+                end
+            end
+        end
+        for _, h in ipairs(huds) do h.frame:Destroy() end
+    end)
+
+    -- stat autofarm HUD: what it's training, status, run time, gained this run, next goal
+    local sh = Live.makeHud(1)
+    local run
+    task.spawn(function()
+        while not S.Unloaded do
+            task.wait(0.5)
+            local key = S.farmOn and (Live.trainKey or S.farmStat)
+            if key == "FSBT" then key = "FS" end
+            if S.farmOn and not run then
+                run = { start = os.clock(), key = key, from = key and readStat(key) or 0 }
+                sh.closed = false
+            elseif not S.farmOn then
+                run = nil
+            elseif key and run.key ~= key then
+                run.key, run.from = key, readStat(key) or 0 -- switched stat: count from here
+            end
+            sh.want = run ~= nil and S.npcHud ~= false
+            if sh.want and not sh.closed then
+                local t = os.clock() - run.start
+                local now = run.key and readStat(run.key) or 0
+                local gained = math.max(0, now - (run.from or now))
+                sh:paint()
+                sh.title.Text = string.format("STAT FARM  ·  %s", run.key or "-")
+                sh.status.Text = Farm.status or "Starting..."
+                local eta = ""
+                local ok, txt = pcall(Farm.etaText, run.key, now)
+                if ok and type(txt) == "string" then eta = string.match(txt, "^[^\n]*") or "" end
+                sh.stats.Text = string.format("%s   ·   +%s %s (%s/h)%s", Farm.duration(t), formatNum(gained), run.key or "",
+                    t > 60 and formatNum(gained / t * 3600) or "-", eta ~= "" and ("   ·   " .. eta) or "")
+            end
+        end
+    end)
+end)() end
+
 -- ===== NPCs =====
 local secNpc = Section("NPCs")
 local npcButtons = {}
@@ -3704,64 +3799,32 @@ do (function()
 
     -- NPC farm HUD: status, runtime, kills / shards this run. X hides it until the farm is
     -- started again.
-    local hud = create("Frame", {
-        Name = "NPCFarmHUD", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -90),
-        Size = UDim2.fromOffset(340, 70), BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08,
-        Visible = false, ZIndex = 30, Parent = gui,
-    }, { corner(12) })
-    local hudStroke = stroke(THEME.accent, 0.3, 1.5)
-    hudStroke.Parent = hud
-    local hudTitle = text(hud, { Position = UDim2.fromOffset(14, 8), Size = UDim2.new(1, -50, 0, 12), TextSize = 10,
-        Font = Enum.Font.GothamBold, TextColor3 = THEME.accent, Text = "NPC FARM", ZIndex = 31 })
-    local hudStatus = text(hud, { Position = UDim2.fromOffset(14, 22), Size = UDim2.new(1, -28, 0, 20), TextSize = 15,
-        Font = Enum.Font.GothamBold, TextColor3 = THEME.text, Text = "", TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 31 })
-    local hudStats = text(hud, { Position = UDim2.fromOffset(14, 46), Size = UDim2.new(1, -28, 0, 14), TextSize = 11,
-        TextColor3 = THEME.sub, Text = "", ZIndex = 31 })
-    local hudX = create("TextButton", {
-        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8), Size = UDim2.fromOffset(20, 20),
-        BackgroundColor3 = THEME.item, Text = "X", Font = Enum.Font.GothamBold, TextSize = 11,
-        TextColor3 = THEME.sub, AutoButtonColor = true, ZIndex = 32, Parent = hud,
-    }, { corner(10) })
-    local run = nil -- { area, start, kills0, shards0 }
-    local closed = false
-    local shown = false
-    local function slide(on)
-        if on == shown then return end
-        shown = on
-        if on then hud.Visible = true end
-        TweenService:Create(hud, TweenInfo.new(0.35, Enum.EasingStyle.Quart),
-            { Position = UDim2.new(0.5, 0, 0, on and 10 or -90) }):Play()
-        if not on then task.delay(0.36, function() if not shown then hud.Visible = false end end) end
-    end
-    hudX.MouseButton1Click:Connect(function() closed = true; slide(false) end)
+    local nh = Live.makeHud(2)
+    local run = nil
     task.spawn(function()
         while not S.Unloaded do
             task.wait(0.5)
             local sess = Live.statsSession and Live.statsSession() or {}
             if S.npcArea and not run then
-                -- farm (re)started: new run, and the HUD comes back
                 run = { area = S.npcArea, start = os.clock(), kills0 = sess.npcKills or 0, shards0 = sess.shards or 0 }
-                closed = false
+                nh.closed = false
             elseif not S.npcArea then
                 run = nil
             elseif run.area ~= S.npcArea then
                 run.area = S.npcArea
             end
-            local on = run ~= nil and S.npcHud ~= false and not closed
-            slide(on)
-            if on then
+            nh.want = run ~= nil and S.npcHud ~= false
+            if nh.want and not nh.closed then
                 local t = os.clock() - run.start
                 local kills = (sess.npcKills or 0) - run.kills0
                 local shards = (sess.shards or 0) - run.shards0
-                hudTitle.Text = string.format("NPC FARM  ·  AREA %d  ·  %s", run.area, string.upper(S.npcMode or ""))
-                hudStatus.Text = Live.npcStatus or "Starting..."
-                hudStats.Text = string.format("%s   ·   %d kills (%d/h)   ·   +%s shards",
+                nh:paint()
+                nh.title.Text = string.format("NPC FARM  ·  AREA %d  ·  %s", run.area, string.upper(S.npcMode or ""))
+                nh.status.Text = Live.npcStatus or "Starting..."
+                nh.stats.Text = string.format("%s   ·   %d kills (%d/h)   ·   +%s shards",
                     Farm.duration(t), kills, t > 60 and math.floor(kills / t * 3600) or 0, formatNum(shards))
-                hudStroke.Color = THEME.accent
-                hudTitle.TextColor3 = THEME.accent
             end
         end
-        hud:Destroy()
     end)
 
     -- skills are sent as the game's own commands (from its input script), so focus doesn't matter
@@ -3772,7 +3835,7 @@ do (function()
     Toggle(c2, { title = "Soul Attack (main quest 12)", default = false, flag = "skSoul", callback = function(v) S.skSoul = v end })
 
     local c2b = Card(secNpc, "More Options")
-    Toggle(c2b, { title = "Farm HUD at top of screen", default = true, flag = "npcHud", callback = function(v) S.npcHud = v end })
+    Toggle(c2b, { title = "Farm HUDs at top of screen", default = true, flag = "npcHud", callback = function(v) S.npcHud = v end })
     Toggle(c2b, { title = "Auto press C", default = false, flag = "keyC", callback = function(v) S.keyC = v end })
     Toggle(c2b, { title = "Auto press F", default = false, flag = "keyF", callback = function(v) S.keyF = v end })
     -- off: always fire straight at the area's aim point (looks like a parked macro)
