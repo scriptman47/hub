@@ -3647,28 +3647,75 @@ do (function()
         callback = function(v) S.npcMode = v end })
     Toggle(c1, { title = "Stay Invisible", default = true, flag = "stayInvis", callback = function(v) S.stayInvis = v end })
     npcStatusLbl = Label(c1, { text = "Not farming", color = THEME.sub, size = 12 })
-    Button(c1, { title = "Load all NPC previews", sub = "Visits each area briefly, then returns", callback = function()
-        if S.questBusy then return end
-        local root = getRoot()
-        if not root then return end
-        S.questBusy = true -- pauses the farms while touring
-        local back = root.CFrame
-        for a = 1, 10 do
-            local spot = NPC_SPOTS[a]
-            if spot and not UI.npcThumbDone(a) then
-                UI.notify("Loading NPC area " .. a .. "...")
-                travelTo(CFrame.new(spot), S.farmSpeed)
-                local t0 = os.clock()
-                while os.clock() - t0 < 8 and not UI.npcThumbDone(a) do
-                    task.wait(0.5)
-                    UI.npcDiscover()
-                end
+    -- every status update also goes to the HUD
+    local rawSet = npcStatusLbl.Set
+    npcStatusLbl.Set = function(self, t)
+        Live.npcStatus = t
+        return rawSet(self, t)
+    end
+    Toggle(c1, { title = "Farm HUD at top of screen", default = true, flag = "npcHud", callback = function(v) S.npcHud = v end })
+
+    -- NPC farm HUD: status, runtime, kills / shards this run. X hides it until the farm is
+    -- started again.
+    local hud = create("Frame", {
+        Name = "NPCFarmHUD", AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -90),
+        Size = UDim2.fromOffset(340, 70), BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08,
+        Visible = false, ZIndex = 30, Parent = gui,
+    }, { corner(12) })
+    local hudStroke = stroke(THEME.accent, 0.3, 1.5)
+    hudStroke.Parent = hud
+    local hudTitle = text(hud, { Position = UDim2.fromOffset(14, 8), Size = UDim2.new(1, -50, 0, 12), TextSize = 10,
+        Font = Enum.Font.GothamBold, TextColor3 = THEME.accent, Text = "NPC FARM", ZIndex = 31 })
+    local hudStatus = text(hud, { Position = UDim2.fromOffset(14, 22), Size = UDim2.new(1, -28, 0, 20), TextSize = 15,
+        Font = Enum.Font.GothamBold, TextColor3 = THEME.text, Text = "", TextTruncate = Enum.TextTruncate.AtEnd, ZIndex = 31 })
+    local hudStats = text(hud, { Position = UDim2.fromOffset(14, 46), Size = UDim2.new(1, -28, 0, 14), TextSize = 11,
+        TextColor3 = THEME.sub, Text = "", ZIndex = 31 })
+    local hudX = create("TextButton", {
+        AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -8, 0, 8), Size = UDim2.fromOffset(20, 20),
+        BackgroundColor3 = THEME.item, Text = "X", Font = Enum.Font.GothamBold, TextSize = 11,
+        TextColor3 = THEME.sub, AutoButtonColor = true, ZIndex = 32, Parent = hud,
+    }, { corner(10) })
+    local run = nil -- { area, start, kills0, shards0 }
+    local closed = false
+    local shown = false
+    local function slide(on)
+        if on == shown then return end
+        shown = on
+        if on then hud.Visible = true end
+        TweenService:Create(hud, TweenInfo.new(0.35, Enum.EasingStyle.Quart),
+            { Position = UDim2.new(0.5, 0, 0, on and 10 or -90) }):Play()
+        if not on then task.delay(0.36, function() if not shown then hud.Visible = false end end) end
+    end
+    hudX.MouseButton1Click:Connect(function() closed = true; slide(false) end)
+    task.spawn(function()
+        while not S.Unloaded do
+            task.wait(0.5)
+            local sess = Live.statsSession and Live.statsSession() or {}
+            if S.npcArea and not run then
+                -- farm (re)started: new run, and the HUD comes back
+                run = { area = S.npcArea, start = os.clock(), kills0 = sess.npcKills or 0, shards0 = sess.shards or 0 }
+                closed = false
+            elseif not S.npcArea then
+                run = nil
+            elseif run.area ~= S.npcArea then
+                run.area = S.npcArea
+            end
+            local on = run ~= nil and S.npcHud ~= false and not closed
+            slide(on)
+            if on then
+                local t = os.clock() - run.start
+                local kills = (sess.npcKills or 0) - run.kills0
+                local shards = (sess.shards or 0) - run.shards0
+                hudTitle.Text = string.format("NPC FARM  ·  AREA %d  ·  %s", run.area, string.upper(S.npcMode or ""))
+                hudStatus.Text = Live.npcStatus or "Starting..."
+                hudStats.Text = string.format("%s   ·   %d kills (%d/h)   ·   +%s shards",
+                    Farm.duration(t), kills, t > 60 and math.floor(kills / t * 3600) or 0, formatNum(shards))
+                hudStroke.Color = THEME.accent
+                hudTitle.TextColor3 = THEME.accent
             end
         end
-        travelTo(back, S.farmSpeed)
-        S.questBusy = false
-        UI.notify("NPC previews loaded")
-    end })
+        hud:Destroy()
+    end)
 
     -- skills are sent as the game's own commands (from its input script), so focus doesn't matter
     local c2 = Card(secNpc, "Attacks")
