@@ -3676,21 +3676,25 @@ end)() end
 -- below the menu when it's clipped to the top (and back up when it closes or moves away).
 do (function()
     local huds = {}
-    function Live.makeHud(order)
+    function Live.makeHud(order, tall)
         local f = create("Frame", {
             AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -130),
-            Size = UDim2.fromOffset(460, 96), BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08,
+            Size = UDim2.fromOffset(460, tall and 118 or 96), BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.08,
             Visible = false, ZIndex = 30, Parent = gui,
         }, { corner(12) })
         local st = stroke(THEME.accent, 0.3, 1.5)
         st.Parent = f
-        local h = { frame = f, order = order, shown = false, closed = false, y = -130 }
+        local h = { frame = f, order = order, shown = false, closed = false, y = -130, height = tall and 118 or 96 }
         h.title = text(f, { Position = UDim2.fromOffset(18, 11), Size = UDim2.new(1, -60, 0, 14), TextSize = 12,
             Font = Enum.Font.GothamBold, TextColor3 = THEME.accent, Text = "", ZIndex = 31 })
         h.status = text(f, { Position = UDim2.fromOffset(18, 30), Size = UDim2.new(1, -36, 0, 26), TextSize = 20,
             Font = Enum.Font.GothamBold, TextColor3 = THEME.text, Text = "", ZIndex = 31 })
         h.stats = text(f, { Position = UDim2.fromOffset(18, 64), Size = UDim2.new(1, -36, 0, 18), TextSize = 14,
             TextColor3 = THEME.sub, Text = "", ZIndex = 31 })
+        if tall then
+            h.next = text(f, { Position = UDim2.fromOffset(18, 86), Size = UDim2.new(1, -36, 0, 18), TextSize = 14,
+                Font = Enum.Font.GothamBold, TextColor3 = THEME.accent, Text = "", ZIndex = 31 })
+        end
         local x = create("TextButton", {
             AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -10, 0, 10), Size = UDim2.fromOffset(26, 26),
             BackgroundColor3 = THEME.item, Text = "X", Font = Enum.Font.GothamBold, TextSize = 13,
@@ -3717,8 +3721,8 @@ do (function()
             table.sort(huds, function(a, b) return a.order < b.order end)
             for _, h in ipairs(huds) do
                 local want = h.want and not h.closed
-                local y = want and top or -130
-                if want then top = top + 104 end
+                local y = want and top or -150
+                if want then top = top + h.height + 8 end
                 if want and not h.frame.Visible then h.frame.Visible = true end
                 if math.abs(y - h.y) > 1 then
                     h.y = y
@@ -3734,7 +3738,7 @@ do (function()
     end)
 
     -- stat autofarm HUD: what it's training, status, run time, gained this run, next goal
-    local sh = Live.makeHud(1)
+    local sh = Live.makeHud(1, true)
     local run
     task.spawn(function()
         while not S.Unloaded do
@@ -3757,11 +3761,18 @@ do (function()
                 sh:paint()
                 sh.title.Text = string.format("STAT FARM  ·  %s", run.key or "-")
                 sh.status.Text = Farm.status or "Starting..."
+                -- next spot to unlock: its name, what it needs, and how long until you get there
                 local eta = ""
-                local ok, txt = pcall(Farm.etaText, run.key, now)
-                if ok and type(txt) == "string" then eta = string.match(txt, "^[^\n]*") or "" end
-                sh.stats.Text = string.format("%s   ·   +%s %s (%s/h)%s", Farm.duration(t), formatNum(gained), run.key or "",
-                    t > 60 and formatNum(gained / t * 3600) or "-", eta ~= "" and ("   ·   " .. eta) or "")
+                local okG, req, name = pcall(Farm.nextGoal, run.key, now)
+                if okG and req and req > now then
+                    local okS, sec = pcall(Farm.simSeconds, run.key, now, req - now)
+                    eta = string.format("Next: %s (%s %s)%s", name or "?", formatNum(req), run.key,
+                        okS and sec and (" in " .. Farm.duration(sec)) or "")
+                end
+                sh.stats.Text = string.format("%s   ·   +%s %s this run   ·   %s/h", Farm.duration(t), formatNum(gained), run.key or "",
+                    t > 60 and formatNum(gained / t * 3600) or "-")
+                sh.next.Text = eta ~= "" and eta or "Best spot reached"
+                sh.next.TextColor3 = THEME.accent
             end
         end
     end)
