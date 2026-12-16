@@ -2279,15 +2279,19 @@ function UI.refreshSign(sign)
                 if d:IsA("LuaSourceContainer") then d:Destroy() end
             end
             cl.ZIndex = 4
-            if cl:IsA("TextLabel") then
-                cl.TextScaled = true
-                -- some signs use black text (fine on lava, unreadable on the dark card): lighten it
-                local c = cl.TextColor3
-                if c.R * 0.3 + c.G * 0.59 + c.B * 0.11 < 0.35 then
-                    cl.TextColor3 = Color3.fromRGB(255, 236, 200)
-                    cl.TextStrokeColor3 = Color3.new(0, 0, 0)
+            -- the game animates sign colours with scripts, so a copy froze each one at a random
+            -- colour: every sign text is the same white with a dark outline instead
+            for _, t in ipairs({ cl, unpack(cl:GetDescendants()) }) do
+                if t:IsA("TextLabel") then
+                    t.TextScaled = true
+                    t.RichText = false
+                    t.TextColor3 = Color3.new(1, 1, 1)
+                    t.TextStrokeColor3 = Color3.new(0, 0, 0)
+                    t.TextStrokeTransparency = 0.3
+                    for _, g in ipairs(t:GetChildren()) do
+                        if g:IsA("UIGradient") or g:IsA("UIStroke") then g:Destroy() end
+                    end
                 end
-                cl.TextStrokeTransparency = math.min(cl.TextStrokeTransparency, 0.3)
             end
             cl.Parent = sign.frame
         end
