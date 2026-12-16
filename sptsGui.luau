@@ -3862,9 +3862,15 @@ do (function()
                 local shards = (sess.shards or 0) - run.shards0
                 nh:paint()
                 nh.title.Text = string.format("NPC FARM  ·  AREA %d  ·  %s", run.area, string.upper(S.npcMode or ""))
-                nh.status.Text = Live.npcStatus or "Starting..."
-                nh.stats.Text = string.format("%s   ·   %d kills (%d/h)   ·   +%s shards",
-                    Farm.duration(t), kills, t > 60 and math.floor(kills / t * 3600) or 0, formatNum(shards))
+                -- Soul Attack has its own status; the fireball lines only matter with fireballs on
+                local status = Live.soulStatus
+                if not status and S.keyR then status = Live.npcStatus end
+                if not status then
+                    status = S.skSoul and "Soul Attack: waiting for an NPC in reach" or (Live.npcStatus or "Starting...")
+                end
+                nh.status.Text = status
+                nh.stats.Text = string.format("%s   ·   %d kills (%s/h)   ·   +%s shards",
+                    Farm.duration(t), kills, t >= 20 and tostring(math.floor(kills / t * 3600)) or "-", formatNum(shards))
             end
         end
     end)
@@ -6355,6 +6361,7 @@ task.spawn(function()
             fire("Skill_SoulAttack_End")
             active = nil
         end
+        Live.soulStatus = nil
     end
     while not S.Unloaded do
         task.wait(0.2)
@@ -6372,6 +6379,7 @@ task.spawn(function()
                 stop()
             else
                 -- the game turns you to face your soul-attack target every frame
+                Live.soulStatus = string.format("Soul Attack on %s  ·  %dm", active.m.Name, math.floor((r.Position - root.Position).Magnitude))
                 local look = Vector3.new(r.Position.X, root.Position.Y, r.Position.Z)
                 if (look - root.Position).Magnitude > 1 then
                     root.CFrame = CFrame.lookAt(root.Position, look)
