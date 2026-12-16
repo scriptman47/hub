@@ -3769,8 +3769,11 @@ do (function()
                     eta = string.format("Next: %s (%s %s)%s", name or "?", formatNum(req), run.key,
                         okS and sec and (" in " .. Farm.duration(sec)) or "")
                 end
+                -- flat rate: gain per tick x ticks per hour (FS 0.75s, BT 1.25s, PP 1.5s), like the ETAs
+                local okR, perSec = pcall(Farm.statRate, run.key)
+                local perHour = okR and perSec and perSec * 3600 or nil
                 sh.stats.Text = string.format("%s   ·   +%s %s this run   ·   %s/h", Farm.duration(t), formatNum(gained), run.key or "",
-                    t > 60 and formatNum(gained / t * 3600) or "-")
+                    perHour and formatNum(perHour) or "-")
                 sh.next.Text = eta ~= "" and eta or "Best spot reached"
                 sh.next.TextColor3 = THEME.accent
             end
