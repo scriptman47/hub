@@ -3738,11 +3738,15 @@ do (function()
     end)
 
     -- stat autofarm HUD: what it's training, status, run time, gained this run, next goal
+    local readStatRaw = readStat
     local sh = Live.makeHud(1, true)
     local run
-    task.spawn(function()
-        while not S.Unloaded do
-            task.wait(0.5)
+    -- readStat only knows some stats (an unknown key errored and stopped the card)
+    local function readStat(k)
+        local ok, v = pcall(readStatRaw, k)
+        return ok and v or nil
+    end
+    local function tick()
             local key = S.farmOn and (Live.trainKey or S.farmStat)
             if key == "FSBT" then key = "FS" end
             if S.farmOn and not run then
@@ -3776,6 +3780,17 @@ do (function()
                     perHour and formatNum(perHour) or "-")
                 sh.next.Text = eta ~= "" and eta or "Best spot reached"
                 sh.next.TextColor3 = THEME.accent
+            end
+    end
+    task.spawn(function()
+        local logged = false
+        while not S.Unloaded do
+            task.wait(0.5)
+            -- an error here used to stop the card for good; now it's logged once and it carries on
+            local ok, err = pcall(tick)
+            if not ok and not logged then
+                logged = true
+                UI.log("[hud] stat card error: " .. tostring(err))
             end
         end
     end)
