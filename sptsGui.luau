@@ -3848,8 +3848,14 @@ do (function()
             task.wait(0.5)
             local sess = Live.statsSession and Live.statsSession() or {}
             if S.npcArea and not run then
-                run = { area = S.npcArea, start = os.clock(), kills0 = sess.npcKills or 0, shards0 = sess.shards or 0 }
+                run = { area = S.npcArea, start = os.clock(), kills0 = sess.npcKills or 0, shards0 = sess.shards or 0, sess = sess }
                 nh.closed = false
+            elseif run and run.sess ~= sess then
+                -- the session got swapped (saved stats loaded after a rejoin): keep this run's
+                -- counts but measure from the new totals (that showed +150k shards in <1m)
+                run.kills0 = (sess.npcKills or 0) - ((run.lastK or run.kills0) - run.kills0)
+                run.shards0 = (sess.shards or 0) - ((run.lastS or run.shards0) - run.shards0)
+                run.sess = sess
             elseif not S.npcArea then
                 run = nil
             elseif run.area ~= S.npcArea then
@@ -3858,6 +3864,7 @@ do (function()
             nh.want = run ~= nil and S.npcHud ~= false
             if nh.want and not nh.closed then
                 local t = os.clock() - run.start
+                run.lastK, run.lastS = sess.npcKills or 0, sess.shards or 0
                 local kills = (sess.npcKills or 0) - run.kills0
                 local shards = (sess.shards or 0) - run.shards0
                 nh:paint()
