@@ -6666,6 +6666,60 @@ local function questState(frame)
     return table.concat(parts, "|")
 end
 
+-- VIP doubles quest rewards. Without it active, ask once (per session) before claiming any
+-- quest; the answer sticks until you rejoin or your VIP state changes.
+function Live.vipActive()
+    local d = plrData()
+    local v = d and d.Inventory and d.Inventory.Vip
+    if type(v) == "table" and (tonumber(v.TimeLeft) or 0) > 0 then return true end
+    -- the game also marks the quest headers "VIP x2" while it's on
+    local sg = player.PlayerGui:FindFirstChild("ScreenGui")
+    for _, n in ipairs({ "MainQuestFrame", "DailyQuestFrame", "WeeklyQuestFrame", "SpecialQuestFrame" }) do
+        local h = sg and sg:FindFirstChild(n) and sg[n]:FindFirstChild("HeaderTxt1")
+        if h and h:IsA("TextLabel") and string.find(h.Text, "VIP x2", 1, true) then return true end
+    end
+    return false
+end
+local vipAnswer, vipAsking, vipWas = nil, false, nil
+function Live.okToClaim()
+    local vip = Live.vipActive()
+    if vip ~= vipWas then vipWas, vipAnswer = vip, nil end -- VIP started/ended: ask again later
+    if vip then return true end
+    if vipAnswer ~= nil then return vipAnswer end
+    if vipAsking then return false end
+    vipAsking = true
+    local shade = create("TextButton", {
+        Size = UDim2.fromScale(1, 1), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.45,
+        Text = "", AutoButtonColor = false, ZIndex = 60, Parent = gui,
+    })
+    local box = create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(380, 150),
+        BackgroundColor3 = THEME.bg, ZIndex = 61, Parent = shade,
+    }, { corner(14) })
+    local st = stroke(THEME.accent, 0.2, 1.5)
+    st.Parent = box
+    text(box, { Position = UDim2.fromOffset(18, 14), Size = UDim2.new(1, -36, 0, 22), TextSize = 17, Font = Enum.Font.GothamBold,
+        Text = "Claim quests without VIP?", ZIndex = 62 })
+    text(box, { Position = UDim2.fromOffset(18, 42), Size = UDim2.new(1, -36, 0, 40), TextSize = 12, TextColor3 = THEME.sub,
+        TextWrapped = true, TextYAlignment = Enum.TextYAlignment.Top, ZIndex = 62,
+        Text = "VIP isn't active, so quest rewards won't be doubled. Claim anyway, or hold them until you have VIP?" })
+    local function btn(label, x, primary, answer)
+        local b = create("TextButton", {
+            Position = UDim2.new(x, x == 0 and 18 or 6, 1, -50), Size = UDim2.new(0.5, -24, 0, 34),
+            BackgroundColor3 = primary and THEME.accent or THEME.item, Text = label, Font = Enum.Font.GothamBold,
+            TextSize = 13, TextColor3 = primary and THEME.bg or THEME.text, ZIndex = 62, Parent = box,
+        }, { corner(10) })
+        b.MouseButton1Click:Connect(function()
+            vipAnswer, vipAsking = answer, false
+            UI.log("[quests] no VIP: " .. (answer and "claiming anyway" or "holding quests until VIP"))
+            shade:Destroy()
+        end)
+    end
+    btn("Hold until VIP", 0, true, false)
+    btn("Claim anyway", 0.5, false, true)
+    return false
+end
+
 -- A page we already clicked is skipped until its state changes (claimed, new quest, daily reset...)
 local skipState = {}
 local function claimListQuests(frameName, label)
@@ -6816,10 +6870,21 @@ end
 task.spawn(function()
     while not S.Unloaded do
         local ok, err = pcall(function()
-            if S.questDaily then claimListQuests("DailyQuestFrame", "daily") end
-            if S.questWeekly then claimListQuests("WeeklyQuestFrame", "weekly") end
-            if S.questMain then claimMainQuest("MainQuestFrame") end
-            if S.questSpecial then claimMainQuest("SpecialQuestFrame") end
+            -- only ask about VIP once there's actually something ready to claim
+            local ready = false
+            for frameName, on in pairs({ DailyQuestFrame = S.questDaily, WeeklyQuestFrame = S.questWeekly,
+                MainQuestFrame = S.questMain, SpecialQuestFrame = S.questSpecial }) do
+                if on and not ready then
+                    for _, f in ipairs(questFrames(frameName)) do
+                        if questReady(f) then ready = true break end
+                    end
+                end
+            end
+            local okQ = ready and Live.okToClaim()
+            if okQ and S.questDaily then claimListQuests("DailyQuestFrame", "daily") end
+            if okQ and S.questWeekly then claimListQuests("WeeklyQuestFrame", "weekly") end
+            if okQ and S.questMain then claimMainQuest("MainQuestFrame") end
+            if okQ and S.questSpecial then claimMainQuest("SpecialQuestFrame") end
             if S.claimCollection then claimCollection() end
             if S.claimIndex then claimIndex() end
             if S.equipBest then equipBest() end
