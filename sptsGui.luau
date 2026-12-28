@@ -250,8 +250,10 @@ end
 ------------------------------------------------------------------------
 -- Numbers / stats
 ------------------------------------------------------------------------
-local SUFFIX = { k = 1e3, m = 1e6, b = 1e9, t = 1e12, qa = 1e15, qi = 1e18, sx = 1e21, sp = 1e24, oc = 1e27, no = 1e30 }
+local SUFFIX = { k = 1e3, m = 1e6, b = 1e9, t = 1e12, qa = 1e15, qi = 1e18, sx = 1e21, sp = 1e24, oc = 1e27, no = 1e30,
+    dc = 1e33, ud = 1e36, dd = 1e39, td = 1e42, qad = 1e45, qid = 1e48 }
 local SUFFIX_ORDER = {
+    { "Qid", 1e48 }, { "Qad", 1e45 }, { "Td", 1e42 }, { "Dd", 1e39 }, { "Ud", 1e36 }, { "Dc", 1e33 },
     { "No", 1e30 }, { "Oc", 1e27 }, { "Sp", 1e24 }, { "Sx", 1e21 }, { "Qi", 1e18 },
     { "Qa", 1e15 }, { "T", 1e12 }, { "B", 1e9 }, { "M", 1e6 }, { "k", 1e3 },
 }
@@ -601,10 +603,68 @@ pcall(refreshRequirements)
 local function bestArea(key, value, margin)
     if not TRAINING_BY_KEY[key] then return nil end
     local best = nil
+    local d = plrData()
     for _, a in ipairs(TRAINING_BY_KEY[key].areas) do
-        if a.req and value >= a.req * (margin or 1) then best = a end
+        -- spots also locked behind something else in the game's data (a quest, a gear trial...)
+        local other = not (a.game and d) or Live.areaOtherReqsMet(a.game, d)
+        if a.req and value >= a.req * (margin or 1) and other then best = a end
     end
     return best
+end
+
+-- The game rebalances its training spots in updates: take each spot's requirement from its
+-- own "Require : X+" sign (NumRaw) and the game's training data, and add spots that are new
+-- (e.g. Psychic areas 13-18 from the December update). Runs before the menus are built.
+function Live.syncAreas()
+    local cds = Live.gameData()
+    local FIELD = { FS = "FistStrength", BT = "BodyToughness", PP = "PsychicPower" }
+    local changed = 0
+    for _, cat in ipairs(TRAINING) do
+        for _, a in ipairs(cat.areas) do
+            local w = a.warn and resolvePath(a.warn)
+            local lbl = w and w:FindFirstChild("WarnBBGui") and w.WarnBBGui:FindFirstChild("TextLabel")
+            local raw = lbl and tonumber(lbl:GetAttribute("NumRaw"))
+            if raw and raw ~= a.req then a.req = raw; changed += 1 end
+        end
+        local list = cds and cds[cat.key .. "_Training"]
+        local field = FIELD[cat.key]
+        if type(list) == "table" and field then
+            for _, g in ipairs(list) do
+                local part = type(g.Req) == "table" and g.Req.BeInPart
+                if typeof(part) == "Instance" then
+                    local found
+                    for _, a in ipairs(cat.areas) do
+                        if a.zone and resolvePath(a.zone) == part then found = a break end
+                    end
+                    local req = tonumber(g.Req[field])
+                    if found then
+                        found.game = g
+                        if req and cat.key ~= "BT" and req ~= found.req then found.req = req; changed += 1 end
+                    elseif cat.key == "PP" and req and part:IsA("BasePart") then
+                        local signPart = resolvePath("Map.Training_WarnBbGuis.PsychicPower." .. part.Name)
+                        table.insert(cat.areas, {
+                            name = "Psychic " .. formatNum(req), req = req, zone = part, game = g,
+                            pos = part.Position - Vector3.new(0, part.Size.Y / 2 - 4, 0),
+                            warn = signPart and ("Map.Training_WarnBbGuis.PsychicPower." .. part.Name) or nil,
+                        })
+                        changed += 1
+                    end
+                end
+            end
+        end
+        table.sort(cat.areas, function(x, y) return (x.req or 0) < (y.req or 0) end)
+        -- "Psychic 15Oc"-style names follow the new requirement
+        if cat.key == "PP" then
+            for _, a in ipairs(cat.areas) do
+                if a.req and string.match(a.name, "^Psychic %d") then a.name = "Psychic " .. formatNum(a.req) end
+            end
+        end
+    end
+    return changed
+end
+do
+    local ok, n = pcall(Live.syncAreas)
+    Live.areasSynced = ok and n or ("error: " .. tostring(n))
 end
 
 ------------------------------------------------------------------------
@@ -2962,6 +3022,16 @@ local function findJumpHandler()
                 return env and env.onJumpRequest
             end)
             if ok and type(fn) == "function" then return fn end
+        end
+    end
+    -- the game moved/renamed its input script in an update: look the handler up by name
+    if type(getgc) == "function" and debug and debug.info then
+        local ok, list = pcall(getgc, false)
+        for _, f in ipairs(ok and list or {}) do
+            if type(f) == "function" then
+                local okN, name = pcall(debug.info, f, "n")
+                if okN and (name == "onJumpRequest" or name == "OnJumpRequest") then return f end
+            end
         end
     end
     return nil
@@ -5708,7 +5778,7 @@ do (function()
         UI.rebuild()
     end
 
-    UI.log("[startup] menus built")
+    UI.log("[startup] menus built (training spots updated from the game: " .. tostring(Live.areasSynced) .. ")")
     -- autoload first, THEN start autosaving, so the defaults never overwrite your saved settings
     task.defer(function()
         if autoOn then
