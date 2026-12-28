@@ -3880,6 +3880,144 @@ do (function()
     rebuild()
 end)() end
 
+-- ===== Leaderboards =====
+-- The game's five boards, read from the boards in the map. You, your squad and your friends
+-- are highlighted, and anyone in this server gets a dot.
+do (function()
+    local sec = Section("Leaderboards")
+    Live.secLb = sec
+    local BOARDS = {
+        { part = "TotalPowerLeaderBoardPart", title = "Total Power" },
+        { part = "FistStrengthLeaderBoardPart", title = "Fist Strength" },
+        { part = "BodyToughnessLeaderBoardPart", title = "Body Toughness" },
+        { part = "SuperHeroREPLeaderBoardPart", title = "Superheroes (REP)" },
+        { part = "SuperVillainREPLeaderBoardPart", title = "Supervillains (REP)" },
+    }
+    local COL = {
+        you = THEME.accent, squad = Color3.fromRGB(90, 170, 255), friend = Color3.fromRGB(110, 225, 130),
+    }
+    local friends, friendsAt = {}, -1e9
+    local function loadFriends()
+        if os.clock() - friendsAt < 300 then return end
+        friendsAt = os.clock()
+        task.spawn(function()
+            local ok, pages = pcall(function() return Players:GetFriendsAsync(player.UserId) end)
+            if not ok then return end
+            local set = {}
+            for _ = 1, 10 do
+                for _, f in ipairs(pages:GetCurrentPage()) do set[string.lower(f.Username)] = true end
+                if pages.IsFinished then break end
+                if not pcall(function() pages:AdvanceToNextPageAsync() end) then break end
+            end
+            friends = set
+        end)
+    end
+    local function squadSet()
+        local set = {}
+        local sg = player.PlayerGui:FindFirstChild("ScreenGui")
+        local list = sg and sg:FindFirstChild("MenuFrame") and sg.MenuFrame:FindFirstChild("SquadFrame")
+        list = list and list:FindFirstChild("HaveSquad_Frame") and list.HaveSquad_Frame:FindFirstChild("MemberList_SF")
+        for _, f in ipairs(list and list:GetChildren() or {}) do
+            if f:IsA("Frame") then set[string.lower(f.Name)] = true end
+        end
+        return set
+    end
+    local function readBoard(name)
+        local part = workspace:FindFirstChild(name, true)
+        if not part then return nil end
+        local names, scores, title = {}, {}, nil
+        for _, d in ipairs(part:GetDescendants()) do
+            if d:IsA("TextLabel") then
+                local n = tonumber(string.match(d.Name, "^Name(%d+)$"))
+                local sc = tonumber(string.match(d.Name, "^Score(%d+)$"))
+                if n then names[n] = d.Text elseif sc then scores[sc] = d.Text
+                elseif d.Name == "Txt" then title = d.Text end
+            end
+        end
+        local rows = {}
+        for i = 1, 100 do
+            if names[i] then
+                local who = string.match(names[i], "^%s*%d+%)%s*(.-)%s*$") or names[i]
+                table.insert(rows, { rank = i, name = who, score = scores[i] or "" })
+            end
+        end
+        return rows, title
+    end
+
+    local views = {}
+    for _, b in ipairs(BOARDS) do
+        local c = Card(sec, b.title)
+        local f = itemBase(c, ITEM_H * 4 + ITEM_PAD * 3)
+        f.AutoButtonColor = false
+        local head = text(f, { Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -20, 0, 14), TextSize = 11,
+            TextColor3 = THEME.sub, Text = "Loading..." })
+        local sf = create("ScrollingFrame", {
+            Position = UDim2.fromOffset(4, 22), Size = UDim2.new(1, -8, 1, -26), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.sub,
+            CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = f,
+        }, { create("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }) })
+        views[b.part] = { card = c, head = head, sf = sf, rows = {} }
+    end
+
+    local function paint(view, rows)
+        local squad = squadSet()
+        local here = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            here[string.lower(p.Name)] = true
+            here[string.lower(p.DisplayName)] = true
+        end
+        local me = string.lower(player.Name)
+        local myRank, marks = nil, 0
+        for i, r in ipairs(rows) do
+            local row = view.rows[i]
+            if not row then
+                row = create("Frame", { Size = UDim2.new(1, -4, 0, 17), BackgroundTransparency = 1, LayoutOrder = i, Parent = view.sf },
+                    { corner(4) })
+                row.rank = text(row, { Position = UDim2.fromOffset(4, 0), Size = UDim2.fromOffset(26, 17), TextSize = 10,
+                    TextColor3 = THEME.sub, Text = "" })
+                row.who = text(row, { Position = UDim2.fromOffset(30, 0), Size = UDim2.new(0.58, -30, 1, 0), TextSize = 11, Text = "" })
+                row.score = text(row, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -4, 0, 0),
+                    Size = UDim2.new(0.42, -4, 1, 0), TextSize = 10, TextColor3 = THEME.sub, Text = "",
+                    TextXAlignment = Enum.TextXAlignment.Right })
+                view.rows[i] = row
+            end
+            local n = string.lower(r.name)
+            local tag = (n == me and "you") or (squad[n] and "squad") or (friends[n] and "friend") or nil
+            if tag == "you" then myRank = r.rank end
+            if tag then marks = marks + 1 end
+            row.Visible = true
+            row.rank.Text = "#" .. r.rank
+            row.who.Text = (here[n] and "\u{25CF} " or "") .. r.name .. (tag and tag ~= "you" and ("  (" .. tag .. ")") or "")
+            row.who.TextColor3 = tag and COL[tag] or THEME.text
+            row.who.Font = tag and Enum.Font.GothamBold or Enum.Font.GothamMedium
+            row.score.Text = r.score
+            row.BackgroundColor3 = tag and COL[tag] or THEME.item
+            row.BackgroundTransparency = tag and 0.82 or 1
+        end
+        for i = #rows + 1, #view.rows do view.rows[i].Visible = false end
+        view.head.Text = (myRank and ("You: #" .. myRank) or "You're not on it")
+            .. (marks > (myRank and 1 or 0) and string.format("  ·  %d of yours", marks - (myRank and 1 or 0)) or "")
+            .. "  ·  \u{25CF} in server"
+        view.head.TextColor3 = myRank and THEME.accent or THEME.sub
+    end
+
+    task.spawn(function()
+        while not S.Unloaded do
+            loadFriends()
+            for _, b in ipairs(BOARDS) do
+                local ok, rows = pcall(readBoard, b.part)
+                local view = views[b.part]
+                if ok and rows and #rows > 0 then
+                    pcall(paint, view, rows)
+                elseif view then
+                    view.head.Text = "Board not loaded (stand nearer the leaderboards once)"
+                end
+            end
+            task.wait(20)
+        end
+    end)
+end)() end
+
 -- ===== Farm HUDs (top of screen) =====
 -- One card per farm (stats / NPCs). They stack at the top of the screen, and slide down
 -- below the menu when it's clipped to the top (and back up when it closes or moves away).
@@ -5865,6 +6003,11 @@ do (function()
             { secSettings, "Settings", { "Config", "Controls", "Session", "Travel", "Anti-Lag", "Eye Saver", "Save Resources",
                 "Appearance", "Skybox" } },
         }
+        if Live.secLb then
+            for i, l in ipairs(LAYOUT) do
+                if l[1] == secPlayers then table.insert(LAYOUT, i + 1, { Live.secLb, "Leaderboards", {} }) break end
+            end
+        end
         local pool, origin = {}, {}
         for _, sec in ipairs(UI.sections) do
             for _, c in ipairs(sec.cards) do
