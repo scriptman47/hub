@@ -340,7 +340,8 @@ function Live.btAreaReq(i, chain)
     if not area then return nil end
     if chain and chain > 0 then
         local w = cds.BT_Weight and cds.BT_Weight[chain]
-        return w and w.AreaStartBT and w.AreaStartBT * 2.65 ^ (i - 1) or nil
+        -- each chain has its own growth since the December update (2.65 if missing)
+        return w and w.AreaStartBT and w.AreaStartBT * (w.ReqGrowth or 2.65) ^ (i - 1) or nil
     end
     return (area.Damage or 0) * 2
 end
@@ -612,6 +613,9 @@ local function bestArea(key, value, margin)
     return best
 end
 
+-- FS needed for each dumbbell tier (wiki values; replaced by the game's FS_Weight data on load)
+local DUMBBELLS = { 250e12, 30e15, 3e18, 300e18, 35e21, 3.5e24, 400e24 }
+
 -- The game rebalances its training spots in updates: take each spot's requirement from its
 -- own "Require : X+" sign (NumRaw) and the game's training data, and add spots that are new
 -- (e.g. Psychic areas 13-18 from the December update). Runs before the menus are built.
@@ -620,7 +624,7 @@ function Live.syncAreas()
     local FIELD = { FS = "FistStrength", BT = "BodyToughness", PP = "PsychicPower" }
     local changed = 0
     for _, cat in ipairs(TRAINING) do
-        for _, a in ipairs(cat.areas) do
+        for _, a in ipairs(cat.key == "BT" and {} or cat.areas) do
             local w = a.warn and resolvePath(a.warn)
             local lbl = w and w:FindFirstChild("WarnBBGui") and w.WarnBBGui:FindFirstChild("TextLabel")
             local raw = lbl and tonumber(lbl:GetAttribute("NumRaw"))
@@ -639,7 +643,8 @@ function Live.syncAreas()
                     local req = tonumber(g.Req[field])
                     if found then
                         found.game = g
-                        if req and cat.key ~= "BT" and req ~= found.req then found.req = req; changed += 1 end
+                        if cat.key == "BT" and tonumber(g.Damage) then req = g.Damage * 2 end
+                        if req and req ~= found.req then found.req = req; changed += 1 end
                     elseif cat.key == "PP" and req and part:IsA("BasePart") then
                         local signPart = resolvePath("Map.Training_WarnBbGuis.PsychicPower." .. part.Name)
                         table.insert(cat.areas, {
@@ -653,6 +658,13 @@ function Live.syncAreas()
             end
         end
         table.sort(cat.areas, function(x, y) return (x.req or 0) < (y.req or 0) end)
+        if cat.key == "FS" and cds and type(cds.FS_Weight) == "table" and #cds.FS_Weight > 0 then
+            -- dumbbell tiers and their FS requirement (now 15+ of them)
+            table.clear(DUMBBELLS)
+            for i, w in ipairs(cds.FS_Weight) do
+                DUMBBELLS[i] = tonumber(w.Req and w.Req.FistStrength) or math.huge
+            end
+        end
         -- "Psychic 15Oc"-style names follow the new requirement
         if cat.key == "PP" then
             for _, a in ipairs(cat.areas) do
@@ -671,7 +683,7 @@ end
 -- Dumbbells (FS) and Chains (BT)  -- values from superpowertrainingsimulator.wiki
 ------------------------------------------------------------------------
 -- FS needed for dumbbell (Weight) I..VII. Equipped with the "Fist Training2" tool.
-local DUMBBELLS = { 250e12, 30e15, 3e18, 300e18, 35e21, 3.5e24, 400e24 }
+-- (DUMBBELLS is declared above Live.syncAreas, which refreshes it from the game's data)
 
 -- BT needed in each BT area while wearing chain I..IV ("BTWeight" tool).
 -- Same order as the BT areas above: Ice, Fire, Iceberg, Tornado, Volcano, Hellfire, Green, Red.
@@ -2780,7 +2792,7 @@ function Farm.nextGoal(key, value)
                     local bp = player:FindFirstChild("Backpack")
                     if (player.Character and player.Character:FindFirstChild("BTWeight")) or (bp and bp:FindFirstChild("BTWeight")) then
                         for c, w in ipairs(cds.BT_Weight) do
-                            table.insert(opts, { req = Live.btAreaReq(i, c), gain = (w.GiveMulti or 0) * 2 ^ (i - 1),
+                            table.insert(opts, { req = Live.btAreaReq(i, c), gain = (w.GiveMulti or 0) * (w.GiveGrowth or 2) ^ (i - 1),
                                 name = "Chain " .. c .. " at " .. name(i) })
                         end
                     end
@@ -2860,8 +2872,7 @@ function Farm.statRate(key, farmedOnly)
     measured = Farm.measuredTick and Farm.measuredTick[key]
     if not tick then tick = measured end
     if not tick then return nil end
-    -- dying / respawning between ticks (death training): include that downtime
-    if Farm.TICK[key] and measured and measured > Farm.TICK[key] * 1.3 then tick = measured end
+    -- FS / BT / PP always use the game's fixed tick (a measured tick made the rate wander)
     return g / tick, g, tick
 end
 
@@ -3840,12 +3851,18 @@ do (function()
                 sh.title.Text = string.format("STAT FARM  ·  %s", run.key or "-")
                 sh.status.Text = Farm.status or "Starting..."
                 -- next spot to unlock: its name, what it needs, and how long until you get there
-                local eta = ""
+                -- worked out every 10s from the flat per-tick rate, then held (no live wobble)
+                local eta = run.eta or ""
+                if os.clock() - (run.etaAt or 0) >= 10 then
+                run.etaAt = os.clock()
+                eta = ""
                 local okG, req, name = pcall(Farm.nextGoal, run.key, now)
                 if okG and req and req > now then
                     local okS, sec = pcall(Farm.simSeconds, run.key, now, req - now)
                     eta = string.format("Next: %s (%s %s)%s", name or "?", formatNum(req), run.key,
                         okS and sec and (" in " .. Farm.duration(sec)) or "")
+                end
+                run.eta = eta
                 end
                 -- flat rate: gain per tick x ticks per hour (FS 0.75s, BT 1.25s, PP 1.5s), like the ETAs
                 local okR, perSec = pcall(Farm.statRate, run.key)
@@ -6067,7 +6084,7 @@ local function farmPlan(key, value)
             for c, w in ipairs(cds.BT_Weight) do
                 for i, a in ipairs(cds.BT_Training) do
                     local req = Live.btAreaReq(i, c)
-                    local gain = (w.GiveMulti or 0) * 2 ^ (i - 1)
+                    local gain = (w.GiveMulti or 0) * (w.GiveGrowth or 2) ^ (i - 1)
                     if a.Req and typeof(a.Req.BeInPart) == "Instance" and req and value >= req
                         and Live.areaOtherReqsMet(a, d) and gain > best then
                         best, bestC, bestI = gain, c, i
