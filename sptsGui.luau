@@ -1848,6 +1848,123 @@ local function Section(name)
     return s
 end
 
+-- Search: the magnifier at the start of the tab bar opens a box; type anything (a card, a
+-- toggle, a setting's name or even what a label says) and pick a result to jump to its card.
+do (function()
+    local holder = create("Frame", {
+        Size = UDim2.fromOffset(26, 26), BackgroundColor3 = THEME.item, BackgroundTransparency = 0.3,
+        LayoutOrder = -1, ClipsDescendants = true, Parent = topBar,
+    }, { corner(13) })
+    local icon = create("TextButton", {
+        Size = UDim2.fromOffset(26, 26), BackgroundTransparency = 1, Text = "🔍", Font = Enum.Font.GothamBold,
+        TextSize = 15, TextColor3 = THEME.sub, AutoButtonColor = false, Parent = holder,
+    })
+    local box = create("TextBox", {
+        Position = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -30, 1, 0), BackgroundTransparency = 1,
+        Text = "", PlaceholderText = "Search...", PlaceholderColor3 = THEME.sub, TextColor3 = THEME.text,
+        Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
+        ClearTextOnFocus = false, Parent = holder,
+    })
+    local results = create("Frame", {
+        AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(360, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = THEME.bg, BackgroundTransparency = 0.04, Visible = false, ZIndex = 40, Parent = dock,
+    }, {
+        corner(10), stroke(THEME.accent, 0.4),
+        create("UIPadding", { PaddingTop = UDim.new(0, 5), PaddingBottom = UDim.new(0, 5),
+            PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 5) }),
+        create("UIListLayout", { Padding = UDim.new(0, 3), SortOrder = Enum.SortOrder.LayoutOrder }),
+    })
+    local open = false
+    local first = nil
+    local function setOpen(v)
+        open = v
+        TweenService:Create(holder, TweenInfo.new(0.2, Enum.EasingStyle.Quad),
+            { Size = UDim2.fromOffset(v and 190 or 26, 26) }):Play()
+        if v then
+            box:CaptureFocus()
+        else
+            box.Text = ""
+            results.Visible = false
+        end
+    end
+    local function textsOf(card)
+        local t = {}
+        for _, d in ipairs(card.frame and card.frame:GetDescendants() or {}) do
+            if (d:IsA("TextLabel") or d:IsA("TextButton")) and d.Text ~= "" and #d.Text < 80 then
+                table.insert(t, d.Text)
+            end
+        end
+        return t
+    end
+    local function go(card)
+        setOpen(false)
+        box:ReleaseFocus()
+        UI.focusCard(card)
+    end
+    local function refresh()
+        for _, c in ipairs(results:GetChildren()) do
+            if c:IsA("TextButton") then c:Destroy() end
+        end
+        first = nil
+        local q = string.lower(string.gsub(box.Text, "^%s+", ""))
+        if q == "" then results.Visible = false return end
+        local hits = {}
+        for _, card in ipairs(UI.cards) do
+            local title = tostring(card.title or "")
+            local sec = card.section and card.section.name or ""
+            local score, why
+            if string.find(string.lower(title), q, 1, true) then
+                score, why = 3, nil
+            elseif string.find(string.lower(sec), q, 1, true) then
+                score, why = 1, nil
+            else
+                for _, t in ipairs(textsOf(card)) do
+                    if string.find(string.lower(t), q, 1, true) then score, why = 2, t break end
+                end
+            end
+            if score then table.insert(hits, { card = card, score = score, why = why, title = title, sec = sec }) end
+        end
+        table.sort(hits, function(a, b) return a.score > b.score end)
+        for i = 1, math.min(#hits, 8) do
+            local h = hits[i]
+            local b = create("TextButton", {
+                Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = THEME.item, BackgroundTransparency = i == 1 and 0 or 0.4,
+                AutoButtonColor = true, Text = "", LayoutOrder = i, ZIndex = 41, Parent = results,
+            }, { corner(7) })
+            text(b, { Position = UDim2.fromOffset(10, 2), Size = UDim2.new(1, -20, 0, 14), TextSize = 12, ZIndex = 42,
+                Font = Enum.Font.GothamBold, Text = h.title ~= "" and h.title or "(card)" })
+            text(b, { Position = UDim2.fromOffset(10, 15), Size = UDim2.new(1, -20, 0, 12), TextSize = 10, ZIndex = 42,
+                TextColor3 = THEME.sub, Text = h.sec .. (h.why and ("  ·  " .. h.why) or "") })
+            b.MouseButton1Click:Connect(function() go(h.card) end)
+            if i == 1 then first = h.card end
+        end
+        if #hits == 0 then
+            local b = create("TextButton", { Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = "Nothing found",
+                Font = Enum.Font.GothamMedium, TextSize = 11, TextColor3 = THEME.sub, ZIndex = 41, Parent = results })
+            b.AutoButtonColor = false
+        end
+        -- just past the tab bar, on the card side (the bar moves when the menu is at the top)
+        local bar = topBar
+        local barBottom = bar.AnchorPoint.Y == 1
+        results.AnchorPoint = Vector2.new(0.5, barBottom and 1 or 0)
+        results.Position = barBottom and UDim2.new(0.5, 0, 1, -44) or UDim2.new(0.5, 0, 0, 42)
+        results.Visible = true
+    end
+    icon.MouseButton1Click:Connect(function() setOpen(not open) end)
+    box:GetPropertyChangedSignal("Text"):Connect(refresh)
+    box.FocusLost:Connect(function(enter)
+        if enter and first then go(first)
+        elseif box.Text == "" then setOpen(false) end
+    end)
+    -- Ctrl+F opens it
+    track(game:GetService("UserInputService").InputBegan:Connect(function(input, gp)
+        if input.KeyCode == Enum.KeyCode.F and (game:GetService("UserInputService"):IsKeyDown(Enum.KeyCode.LeftControl)
+            or game:GetService("UserInputService"):IsKeyDown(Enum.KeyCode.RightControl)) and UI.open then
+            setOpen(true)
+        end
+    end))
+end)() end
+
 local function Card(section, title, dynamic, header)
     local c = { section = section, title = title, dynamic = dynamic, count = 0 }
     c.frame = create("Frame", {
