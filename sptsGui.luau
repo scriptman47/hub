@@ -723,9 +723,16 @@ end
 local function bestDumbbell(fs)
     fs = fs or readStat("FS")
     if not fs then return nil end
+    -- same pick as the game's own findBestFSWeight: the last tier whose FS and main-quest
+    -- requirements you meet (tiers come from the game's FS_Weight data)
+    local d = plrData()
+    local qn = d and d.QuestData and d.QuestData.MainQuest and (d.QuestData.MainQuest.No or 0) or 0
+    local cds = Live.gameData()
+    local list = cds and cds.FS_Weight
     local best
     for i, req in ipairs(DUMBBELLS) do
-        if fs >= req then best = i end
+        local mq = list and list[i] and list[i].Req and tonumber(list[i].Req.MainQuest) or 0
+        if fs >= req and qn >= mq then best = i end
     end
     return best
 end
