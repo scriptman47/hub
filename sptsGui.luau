@@ -3884,22 +3884,80 @@ do (function()
     rebuild()
 end)() end
 
+-- ===== Squad skills =====
+-- Power Sense (squad mission 2 reward) switches itself off every time you join, so this turns
+-- it back on once after joining. If you switch it off yourself afterwards it stays off.
+do (function()
+    local c = Card(secDied, "Squad Skills")
+    Toggle(c, { title = "Turn Power Sense on after joining", default = true, flag = "senseAuto",
+        callback = function(v) S.senseAuto = v end })
+    local lbl = Label(c, { text = "Waiting for the game...", color = THEME.sub, size = 10, wrap = true, height = 30 })
+    local has, on, guarding, guardedBy = nil, nil, nil, nil
+    local function show()
+        local t = has == false and "You don't have Power Sense (squad mission 2)"
+            or ("Power Sense: " .. (on and "ON" or "OFF"))
+        if guarding then t ..= "  ·  guarding " .. guarding end
+        if guardedBy then t ..= "  ·  guarded by " .. guardedBy end
+        lbl:Set(t)
+    end
+    Remote.OnClientEvent:Connect(function(msg)
+        if type(msg) ~= "table" then return end
+        if msg[1] == "PowerSense_Handler" then
+            on = msg[2] == true
+            show()
+        elseif msg[1] == "GuardianState_Handler" then
+            has = type(msg[9]) == "table" and msg[9].Has == true
+            guarding = type(msg[5]) == "string" and msg[5] or nil
+            guardedBy = type(msg[6]) == "string" and msg[6] or nil
+            show()
+        end
+    end)
+    task.spawn(function()
+        local t0 = os.clock()
+        repeat task.wait(1) until S.Unloaded or os.clock() - t0 > 60
+            or (type(plrData()) == "table" and plrData().Finished_SetUpGuiInfo)
+        task.wait(4)
+        for _ = 1, 5 do
+            if S.Unloaded or S.senseAuto == false or on == true then break end
+            -- the game's own button is only shown when you have the skill
+            local sg = player.PlayerGui:FindFirstChild("ScreenGui")
+            local btn = sg and sg:FindFirstChild("PowerSense_Btn")
+            if has == nil and btn then has = btn.Visible end
+            if btn and on == nil then on = string.find(btn.Text, "ON") ~= nil end
+            if has and not on then
+                fire("PowerSense_Request", true)
+                UI.log("[squad] turning Power Sense back on")
+            elseif has == false then
+                break
+            end
+            task.wait(4)
+        end
+        show()
+    end)
+end)() end
+
 -- ===== Leaderboards =====
--- The game's five boards, read from the boards in the map. You, your squad and your friends
--- are highlighted, and anyone in this server gets a dot.
+-- The game's boards (10 pages of 100 = #1-#1000 each), asked from the server the same way the
+-- board's own < > buttons do (BoardPage_Request). You, your squad and your friends are
+-- highlighted, anyone in this server gets a dot, and your own place on each board comes from
+-- the server too (BoardPlaces), even past #1000.
 do (function()
     local sec = Section("Leaderboards")
     Live.secLb = sec
     local BOARDS = {
-        { part = "TotalPowerLeaderBoardPart", title = "Total Power" },
-        { part = "FistStrengthLeaderBoardPart", title = "Fist Strength" },
-        { part = "BodyToughnessLeaderBoardPart", title = "Body Toughness" },
-        { part = "SuperHeroREPLeaderBoardPart", title = "Superheroes (REP)" },
-        { part = "SuperVillainREPLeaderBoardPart", title = "Supervillains (REP)" },
+        { key = "TP", title = "Total Power", unit = "TP", part = "TotalPowerLeaderBoardPart" },
+        { key = "FS", title = "Fist Strength", unit = "FS", part = "FistStrengthLeaderBoardPart" },
+        { key = "BT", title = "Body Toughness", unit = "BT", part = "BodyToughnessLeaderBoardPart" },
+        { key = "PP", title = "Psychic Power", unit = "PP", part = "PsychicPowerLeaderBoardPart" },
+        { key = "Hero", title = "Superheroes (REP)", unit = "REP", part = "SuperHeroREPLeaderBoardPart" },
+        { key = "Villain", title = "Supervillains (REP)", unit = "REP", neg = true, part = "SuperVillainREPLeaderBoardPart" },
+        { key = "F2P_TP", title = "True Grinders (TP)", unit = "TP" },
     }
+    local PAGES = 10
     local COL = {
         you = THEME.accent, squad = Color3.fromRGB(90, 170, 255), friend = Color3.fromRGB(110, 225, 130),
     }
+    local data, places = {}, {}     -- data[key][page] = { rows = {{name, value}...}, at = clock }
     local friends, friendsAt = {}, -1e9
     local function loadFriends()
         if os.clock() - friendsAt < 300 then return end
@@ -3926,44 +3984,99 @@ do (function()
         end
         return set
     end
-    local function readBoard(name)
-        local part = workspace:FindFirstChild(name, true)
-        if not part then return nil end
-        local names, scores, title = {}, {}, nil
-        for _, d in ipairs(part:GetDescendants()) do
-            if d:IsA("TextLabel") then
-                local n = tonumber(string.match(d.Name, "^Name(%d+)$"))
-                local sc = tonumber(string.match(d.Name, "^Score(%d+)$"))
-                if n then names[n] = d.Text elseif sc then scores[sc] = d.Text
-                elseif d.Name == "Txt" then title = d.Text end
-            end
-        end
+    -- page 1 is also on the physical board, used if the server doesn't answer for page 1
+    local function readBoardPart(b)
+        local lb = workspace:FindFirstChild("Leaderboards")
+        local part = b.part and lb and lb:FindFirstChild(b.part)
+        local sf = part and part:FindFirstChild("SurfaceGui") and part.SurfaceGui:FindFirstChild("ScrollingFrame")
+        if not sf then return nil end
         local rows = {}
         for i = 1, 100 do
-            if names[i] then
-                local who = string.match(names[i], "^%s*%d+%)%s*(.-)%s*$") or names[i]
-                table.insert(rows, { rank = i, name = who, score = scores[i] or "" })
-            end
+            local n, s = sf:FindFirstChild("Name" .. i), sf:FindFirstChild("Score" .. i)
+            if not (n and s) or n.Text == "" then break end
+            local who = string.match(n.Text, "^%s*%d+%)%s*(.-)%s*$") or n.Text
+            rows[i] = { who, tonumber(s:GetAttribute("NumRaw")) or parseStat(s.Text) or 0 }
         end
-        return rows, title
+        return #rows > 0 and rows or nil
     end
 
     local views = {}
+    local repaint
+    local lastAsk = 0
+    local function ask(key, page)
+        local d = data[key] and data[key][page]
+        if d and d.asked and os.clock() - d.asked < 3 then return end
+        local wait = 0.7 - (os.clock() - lastAsk)
+        if wait > 0 then task.wait(wait) end
+        lastAsk = os.clock()
+        data[key] = data[key] or {}
+        data[key][page] = data[key][page] or {}
+        data[key][page].asked = os.clock()
+        fire("BoardPage_Request", key, page)
+    end
+    Remote.OnClientEvent:Connect(function(msg)
+        if type(msg) ~= "table" then return end
+        if msg[1] == "BoardPage" and type(msg[2]) == "string" and type(msg[3]) == "number" then
+            data[msg[2]] = data[msg[2]] or {}
+            local d = data[msg[2]][msg[3]] or {}
+            data[msg[2]][msg[3]] = d
+            d.rows = type(msg[4]) == "table" and msg[4] or false
+            d.at = os.clock()
+            local v = views[msg[2]]
+            if v and repaint then task.defer(pcall, repaint, v) end
+        elseif msg[1] == "BoardPlaces" then
+            local t = {}
+            for k, n in string.gmatch(tostring(msg[2] or ""), "(%w+):(%d+)") do t[k] = tonumber(n) end
+            places = t
+            for _, v in pairs(views) do task.defer(pcall, repaint, v) end
+        end
+    end)
+
+    local function mkBtn(parent, txt, x, anchor)
+        return create("TextButton", {
+            AnchorPoint = Vector2.new(anchor or 0, 0), Position = UDim2.new(x, anchor == 1 and -4 or 4, 0, 0),
+            Size = UDim2.fromOffset(26, 16), BackgroundColor3 = THEME.accent, Text = txt, Font = Enum.Font.GothamBold,
+            TextSize = 11, TextColor3 = Color3.fromRGB(20, 20, 20), AutoButtonColor = true, Parent = parent,
+        }, { corner(5) })
+    end
     for _, b in ipairs(BOARDS) do
         local c = Card(sec, b.title)
         local f = itemBase(c, ITEM_H * 4 + ITEM_PAD * 3)
         f.AutoButtonColor = false
-        local head = text(f, { Position = UDim2.fromOffset(10, 4), Size = UDim2.new(1, -20, 0, 14), TextSize = 11,
-            TextColor3 = THEME.sub, Text = "Loading..." })
+        local head = create("TextButton", { Position = UDim2.fromOffset(10, 3), Size = UDim2.new(1, -20, 0, 15),
+            BackgroundTransparency = 1, Text = "Loading...", Font = Enum.Font.GothamMedium, TextSize = 11,
+            TextColor3 = THEME.sub, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+            AutoButtonColor = false, Parent = f })
         local sf = create("ScrollingFrame", {
-            Position = UDim2.fromOffset(4, 22), Size = UDim2.new(1, -8, 1, -26), BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(4, 21), Size = UDim2.new(1, -8, 1, -45), BackgroundTransparency = 1,
             BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.sub,
             CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = f,
         }, { create("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }) })
-        views[b.part] = { card = c, head = head, sf = sf, rows = {} }
+        local bar = create("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -4),
+            Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Parent = f })
+        local prev = mkBtn(bar, "<", 0)
+        local nxt = mkBtn(bar, ">", 1, 1)
+        local pageLbl = text(bar, { Position = UDim2.fromOffset(34, 0), Size = UDim2.new(1, -68, 1, 0), TextSize = 10,
+            TextColor3 = THEME.sub, Text = "", TextXAlignment = Enum.TextXAlignment.Center })
+        local v = { b = b, card = c, head = head, sf = sf, rows = {}, page = 1, pageLbl = pageLbl, prev = prev, nxt = nxt }
+        views[b.key] = v
+        local function go(p)
+            p = math.clamp(p, 1, PAGES)
+            if p == v.page then return end
+            v.page = p
+            sf.CanvasPosition = Vector2.new()
+            pcall(repaint, v)
+            local d = data[b.key] and data[b.key][p]
+            if not (d and d.rows and os.clock() - (d.at or 0) < 120) then task.spawn(ask, b.key, p) end
+        end
+        prev.MouseButton1Click:Connect(function() go(v.page - 1) end)
+        nxt.MouseButton1Click:Connect(function() go(v.page + 1) end)
+        -- click the top line to jump to the page with you (or the first of yours)
+        head.MouseButton1Click:Connect(function() if v.jump then go(v.jump) end end)
     end
 
-    local function paint(view, rows)
+    function repaint(view)
+        local b = view.b
         local squad = squadSet()
         local here = {}
         for _, p in ipairs(Players:GetPlayers()) do
@@ -3971,53 +4084,97 @@ do (function()
             here[string.lower(p.DisplayName)] = true
         end
         local me = string.lower(player.Name)
-        local myRank, marks = nil, 0
-        for i, r in ipairs(rows) do
+        local function tagOf(n)
+            n = string.lower(n)
+            return (n == me and "you") or (squad[n] and "squad") or (friends[n] and "friend") or nil, n
+        end
+        -- everyone of yours across every loaded page, for the top line
+        local mine, myRank = {}, places[b.key]
+        local pagesLoaded = 0
+        for p = 1, PAGES do
+            local d = data[b.key] and data[b.key][p]
+            local rows = d and d.rows
+            if p == 1 and not rows then rows = readBoardPart(b) end
+            if rows then
+                pagesLoaded += 1
+                for i, r in ipairs(rows) do
+                    local tag = tagOf(tostring(r[1]))
+                    local rank = (p - 1) * 100 + i
+                    if tag == "you" then myRank = myRank or rank
+                    elseif tag then table.insert(mine, { rank = rank, name = tostring(r[1]), page = p }) end
+                end
+            end
+        end
+        -- this page
+        local d = data[b.key] and data[b.key][view.page]
+        local rows = d and d.rows
+        if view.page == 1 and not rows then rows = readBoardPart(b) end
+        local base = (view.page - 1) * 100
+        for i, r in ipairs(rows or {}) do
             local row = view.rows[i]
             if not row then
                 row = create("Frame", { Size = UDim2.new(1, -4, 0, 17), BackgroundTransparency = 1, LayoutOrder = i, Parent = view.sf },
                     { corner(4) })
-                row.rank = text(row, { Position = UDim2.fromOffset(4, 0), Size = UDim2.fromOffset(26, 17), TextSize = 10,
+                row.rank = text(row, { Position = UDim2.fromOffset(3, 0), Size = UDim2.fromOffset(34, 17), TextSize = 10,
                     TextColor3 = THEME.sub, Text = "" })
-                row.who = text(row, { Position = UDim2.fromOffset(30, 0), Size = UDim2.new(0.58, -30, 1, 0), TextSize = 11, Text = "" })
+                row.who = text(row, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0.6, -38, 1, 0), TextSize = 11, Text = "" })
                 row.score = text(row, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -4, 0, 0),
-                    Size = UDim2.new(0.42, -4, 1, 0), TextSize = 10, TextColor3 = THEME.sub, Text = "",
+                    Size = UDim2.new(0.4, -4, 1, 0), TextSize = 10, TextColor3 = THEME.sub, Text = "",
                     TextXAlignment = Enum.TextXAlignment.Right })
                 view.rows[i] = row
             end
-            local n = string.lower(r.name)
-            local tag = (n == me and "you") or (squad[n] and "squad") or (friends[n] and "friend") or nil
-            if tag == "you" then myRank = r.rank end
-            if tag then marks = marks + 1 end
+            local name = tostring(r[1])
+            local tag, n = tagOf(name)
+            local val = tonumber(r[2]) or 0
             row.Visible = true
-            row.rank.Text = "#" .. r.rank
-            row.who.Text = (here[n] and "\u{25CF} " or "") .. r.name .. (tag and tag ~= "you" and ("  (" .. tag .. ")") or "")
+            row.rank.Text = "#" .. (base + i)
+            row.who.Text = (here[n] and "\u{25CF} " or "") .. name .. (tag and tag ~= "you" and ("  (" .. tag .. ")") or "")
             row.who.TextColor3 = tag and COL[tag] or THEME.text
             row.who.Font = tag and Enum.Font.GothamBold or Enum.Font.GothamMedium
-            row.score.Text = r.score
+            row.score.Text = (b.neg and "-" or "") .. formatNum(val) .. " " .. b.unit
             row.BackgroundColor3 = tag and COL[tag] or THEME.item
             row.BackgroundTransparency = tag and 0.82 or 1
         end
-        for i = #rows + 1, #view.rows do view.rows[i].Visible = false end
-        view.head.Text = (myRank and ("You: #" .. myRank) or "You're not on it")
-            .. (marks > (myRank and 1 or 0) and string.format("  ·  %d of yours", marks - (myRank and 1 or 0)) or "")
-            .. "  ·  \u{25CF} in server"
+        for i = #(rows or {}) + 1, #view.rows do view.rows[i].Visible = false end
+
+        local bits = { myRank and ("You: #" .. myRank) or "You're not on it" }
+        for i = 1, math.min(#mine, 3) do table.insert(bits, mine[i].name .. " #" .. mine[i].rank) end
+        if #mine > 3 then table.insert(bits, "+" .. (#mine - 3) .. " more") end
+        view.head.Text = table.concat(bits, "  ·  ")
         view.head.TextColor3 = myRank and THEME.accent or THEME.sub
+        view.jump = (myRank and myRank <= PAGES * 100 and math.ceil(myRank / 100)) or (mine[1] and mine[1].page) or nil
+
+        local full = rows and #rows >= 100
+        view.pageLbl.Text = rows and (#rows > 0 and string.format("#%d - #%d", base + 1, base + #rows) or "No more places")
+            or (d and d.rows == false and "Still being read, try soon" or "Loading...")
+        view.prev.BackgroundTransparency = view.page > 1 and 0 or 0.75
+        view.nxt.BackgroundTransparency = (view.page < PAGES and (rows == nil or full)) and 0 or 0.75
     end
 
+    -- Fetch every page of every board once (spaced out), then refresh every 15 minutes.
+    -- A board stops early once a page comes back with fewer than 100 places.
     task.spawn(function()
+        task.wait(8)
         while not S.Unloaded do
             loadFriends()
+            pcall(fire, "ChatTagBoard_Request", "Tell")   -- your own place on each board
             for _, b in ipairs(BOARDS) do
-                local ok, rows = pcall(readBoard, b.part)
-                local view = views[b.part]
-                if ok and rows and #rows > 0 then
-                    pcall(paint, view, rows)
-                elseif view then
-                    view.head.Text = "Board not loaded (stand nearer the leaderboards once)"
+                for p = 1, PAGES do
+                    if S.Unloaded then return end
+                    ask(b.key, p)
+                    local t0 = os.clock()
+                    repeat task.wait(0.2) until (data[b.key][p].at or 0) >= data[b.key][p].asked or os.clock() - t0 > 4
+                    local rows = data[b.key][p].rows
+                    if rows and #rows < 100 then break end
                 end
+                pcall(repaint, views[b.key])
             end
-            task.wait(20)
+            for _ = 1, 90 do
+                if S.Unloaded then return end
+                task.wait(10)
+                -- keep the dots / highlights current between fetches
+                if _ % 3 == 0 then for _, v in pairs(views) do pcall(repaint, v) end end
+            end
         end
     end)
 end)() end
@@ -5999,7 +6156,7 @@ do (function()
                 "Weights & Safety", "Passive Training" } },
             { secNpc, "NPCs", { "NPC Autofarm", "Attacks", "More Options" } },
             { secShards, "Rewards", { "Auto Quests", "Auto Claim", "Shard Goal", "Open Packs", "Presence Hunt", "Shops" } },
-            { secDied, "Safety", { "Teleport on Death", "After Dying", "Player Watch", "Quiet Servers" } },
+            { secDied, "Safety", { "Teleport on Death", "After Dying", "Player Watch", "Quiet Servers", "Squad Skills" } },
             { secTp, "Teleports", {} },
             { secPlayers, "Players", {} },
             { secServers, "Servers", { "Server Browser", "Rejoin" } },
