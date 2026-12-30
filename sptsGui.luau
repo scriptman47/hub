@@ -4113,12 +4113,13 @@ do (function()
         for i, r in ipairs(rows or {}) do
             local row = view.rows[i]
             if not row then
-                row = create("Frame", { Size = UDim2.new(1, -4, 0, 17), BackgroundTransparency = 1, LayoutOrder = i, Parent = view.sf },
-                    { corner(4) })
-                row.rank = text(row, { Position = UDim2.fromOffset(3, 0), Size = UDim2.fromOffset(34, 17), TextSize = 10,
+                -- (a table: custom fields can't be set on the Frame itself)
+                row = { f = create("Frame", { Size = UDim2.new(1, -4, 0, 17), BackgroundTransparency = 1, LayoutOrder = i, Parent = view.sf },
+                    { corner(4) }) }
+                row.rank = text(row.f, { Position = UDim2.fromOffset(3, 0), Size = UDim2.fromOffset(34, 17), TextSize = 10,
                     TextColor3 = THEME.sub, Text = "" })
-                row.who = text(row, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0.6, -38, 1, 0), TextSize = 11, Text = "" })
-                row.score = text(row, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -4, 0, 0),
+                row.who = text(row.f, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0.6, -38, 1, 0), TextSize = 11, Text = "" })
+                row.score = text(row.f, { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -4, 0, 0),
                     Size = UDim2.new(0.4, -4, 1, 0), TextSize = 10, TextColor3 = THEME.sub, Text = "",
                     TextXAlignment = Enum.TextXAlignment.Right })
                 view.rows[i] = row
@@ -4126,16 +4127,16 @@ do (function()
             local name = tostring(r[1])
             local tag, n = tagOf(name)
             local val = tonumber(r[2]) or 0
-            row.Visible = true
+            row.f.Visible = true
             row.rank.Text = "#" .. (base + i)
             row.who.Text = (here[n] and "\u{25CF} " or "") .. name .. (tag and tag ~= "you" and ("  (" .. tag .. ")") or "")
             row.who.TextColor3 = tag and COL[tag] or THEME.text
             row.who.Font = tag and Enum.Font.GothamBold or Enum.Font.GothamMedium
             row.score.Text = (b.neg and "-" or "") .. formatNum(val) .. " " .. b.unit
-            row.BackgroundColor3 = tag and COL[tag] or THEME.item
-            row.BackgroundTransparency = tag and 0.82 or 1
+            row.f.BackgroundColor3 = tag and COL[tag] or THEME.item
+            row.f.BackgroundTransparency = tag and 0.82 or 1
         end
-        for i = #(rows or {}) + 1, #view.rows do view.rows[i].Visible = false end
+        for i = #(rows or {}) + 1, #view.rows do view.rows[i].f.Visible = false end
 
         local bits = { myRank and ("You: #" .. myRank) or "You're not on it" }
         for i = 1, math.min(#mine, 3) do table.insert(bits, mine[i].name .. " #" .. mine[i].rank) end
@@ -4167,7 +4168,8 @@ do (function()
                     local rows = data[b.key][p].rows
                     if rows and #rows < 100 then break end
                 end
-                pcall(repaint, views[b.key])
+                local ok, err = pcall(repaint, views[b.key])
+                if not ok then UI.log("[leaderboards] " .. tostring(err)) end
             end
             for _ = 1, 90 do
                 if S.Unloaded then return end
