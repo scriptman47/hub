@@ -608,7 +608,7 @@ local function bestArea(key, value, margin)
     for _, a in ipairs(TRAINING_BY_KEY[key].areas) do
         -- spots also locked behind something else in the game's data (a quest, a gear trial...)
         local other = not (a.game and d) or Live.areaOtherReqsMet(a.game, d)
-        local hot = Live.tooHot and Live.tooHot[a.name]
+        local hot = Live.tooHot and Live.tooHot[a.name] and value < Live.tooHot[a.name]
         if a.req and value >= a.req * (margin or 1) and other and not hot then best = a end
     end
     return best
@@ -6322,6 +6322,10 @@ local function farmPlan(key, value)
     local margin = 1
     if (key == "BT" or key == "FSBT") and Farm.deathFactor() > 1 then
         margin = 1 / Farm.deathFactor()
+    elseif key == "BT" or key == "FSBT" then
+        -- 2% over the requirement before moving up: right at it (16.004Dc vs 16Dc) the game
+        -- still hit like you were under it and killed you in two hits
+        margin = 1.02
     end
     if key == "FS" and S.useDumbbell and hasTool("Fist Training2") then
         local tier
@@ -6350,7 +6354,7 @@ local function farmPlan(key, value)
                     if a.Req and ar.zone and resolvePath(ar.zone) == a.Req.BeInPart then nm = ar.name end
                 end
                 if a.Req and a.Req.BeInPart and req and value >= req * margin and Live.areaOtherReqsMet(a, d)
-                    and not (nm and Live.tooHot[nm]) then
+                    and not (nm and Live.tooHot[nm] and value < Live.tooHot[nm]) then
                     base = math.max(base, a.Give or 0)
                 end
             end
@@ -6359,8 +6363,8 @@ local function farmPlan(key, value)
                 for i, a in ipairs(cds.BT_Training) do
                     local req = Live.btAreaReq(i, c)
                     local gain = (w.GiveMulti or 0) * (w.GiveGrowth or 2) ^ (i - 1)
-                    if a.Req and typeof(a.Req.BeInPart) == "Instance" and req and value >= req
-                        and Live.areaOtherReqsMet(a, d) and gain > best and not Live.tooHot["chain" .. c .. ":" .. i] then
+                    if a.Req and typeof(a.Req.BeInPart) == "Instance" and req and value >= req * (Farm.deathFactor() > 1 and 1 or 1.02)
+                        and Live.areaOtherReqsMet(a, d) and gain > best and not (Live.tooHot["chain" .. c .. ":" .. i] and value < Live.tooHot["chain" .. c .. ":" .. i]) then
                         best, bestC, bestI = gain, c, i
                     end
                 end
@@ -6466,8 +6470,8 @@ task.spawn(function()
                         Live.bigHit[plan.id] = math.max(Live.bigHit[plan.id] or 0, last - hpPct)
                         if last - hpPct >= 40 and Farm.deathFactor() <= 1 then
                             local nm = plan.id:match("^chain") and plan.id or (plan.area and plan.area.name) or plan.id
-                            Live.tooHot[nm] = true
-                            UI.log(string.format("[farm] %s hits for %d%% a tick - skipping it this session", plan.label or nm, math.floor(last - hpPct)))
+                            Live.tooHot[nm] = (readStat("BT") or 0) * 1.03
+                            UI.log(string.format("[farm] %s hits for %d%% a tick - skipping it until your BT is 3%% higher", plan.label or nm, math.floor(last - hpPct)))
                             UI.notify((plan.label or nm) .. " hits too hard - moving to a safer spot")
                             Farm.planId = nil
                         end
