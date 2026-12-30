@@ -2599,8 +2599,28 @@ local function onWheel()
     return Enum.ContextActionResult.Pass
 end
 local lastWheel = 0
+-- lists inside cards (leaderboards) scroll themselves instead of switching cards
+UI.scrollers = {}
+local function overScroller()
+    local m = UIS:GetMouseLocation() -- same space as mouseOverDock (the UI ignores the inset)
+    for _, sf in ipairs(UI.scrollers) do
+        local ok, hit = pcall(function()
+            if sf.AbsoluteCanvasSize.Y <= sf.AbsoluteWindowSize.Y + 1 then return false end
+            local o = sf
+            while o and o:IsA("GuiObject") do
+                if not o.Visible then return false end
+                o = o.Parent
+            end
+            local p, z = sf.AbsolutePosition, sf.AbsoluteSize
+            return m.X >= p.X and m.X <= p.X + z.X and m.Y >= p.Y and m.Y <= p.Y + z.Y
+        end)
+        if ok and hit then return true end
+    end
+    return false
+end
 track(UIS.InputChanged:Connect(function(input)
     if input.UserInputType ~= Enum.UserInputType.MouseWheel or not UI.open or not mouseOverDock() then return end
+    if overScroller() then return end
     if os.clock() - lastWheel < 0.12 then return end -- trackpads send lots of tiny scrolls
     lastWheel = os.clock()
     if input.Position.Z > 0 then UI.go(-1) elseif input.Position.Z < 0 then UI.go(1) end
@@ -3951,7 +3971,7 @@ do (function()
         { key = "PP", title = "Psychic Power", unit = "PP", part = "PsychicPowerLeaderBoardPart" },
         { key = "Hero", title = "Superheroes (REP)", unit = "REP", part = "SuperHeroREPLeaderBoardPart" },
         { key = "Villain", title = "Supervillains (REP)", unit = "REP", neg = true, part = "SuperVillainREPLeaderBoardPart" },
-        { key = "F2P_TP", title = "True Grinders (TP)", unit = "TP" },
+        { key = "F2P_TP", title = "True Grinders (TP)", unit = "TP", part = "TrueGrindersLeaderBoardPart", list = "TP" },
     }
     local PAGES = 10
     local COL = {
@@ -3988,11 +4008,19 @@ do (function()
     local function readBoardPart(b)
         local lb = workspace:FindFirstChild("Leaderboards")
         local part = b.part and lb and lb:FindFirstChild(b.part)
-        local sf = part and part:FindFirstChild("SurfaceGui") and part.SurfaceGui:FindFirstChild("ScrollingFrame")
+        local gui = part and part:FindFirstChild("SurfaceGui")
+        local sf = gui and gui:FindFirstChild("ScrollingFrame")
+        if gui and b.list then
+            -- True Grinders keeps one list per tab, marked with a FreeList attribute
+            sf = nil
+            for _, ch in ipairs(gui:GetChildren()) do
+                if ch:GetAttribute("FreeList") == b.list then sf = ch break end
+            end
+        end
         if not sf then return nil end
         local rows = {}
         for i = 1, 100 do
-            local n, s = sf:FindFirstChild("Name" .. i), sf:FindFirstChild("Score" .. i)
+            local n, s = sf:FindFirstChild("Name" .. i, true), sf:FindFirstChild("Score" .. i, true)
             if not (n and s) or n.Text == "" then break end
             local who = string.match(n.Text, "^%s*%d+%)%s*(.-)%s*$") or n.Text
             rows[i] = { who, tonumber(s:GetAttribute("NumRaw")) or parseStat(s.Text) or 0 }
@@ -4052,6 +4080,7 @@ do (function()
             BorderSizePixel = 0, ScrollBarThickness = 3, ScrollBarImageColor3 = THEME.sub,
             CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = f,
         }, { create("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }) })
+        table.insert(UI.scrollers, sf)
         local bar = create("Frame", { AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, -4),
             Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Parent = f })
         local prev = mkBtn(bar, "<", 0)
@@ -4141,13 +4170,16 @@ do (function()
         local bits = { myRank and ("You: #" .. myRank) or "You're not on it" }
         for i = 1, math.min(#mine, 3) do table.insert(bits, mine[i].name .. " #" .. mine[i].rank) end
         if #mine > 3 then table.insert(bits, "+" .. (#mine - 3) .. " more") end
-        view.head.Text = table.concat(bits, "  ·  ")
+        view.head.Text = (pagesLoaded == 0 and not myRank) and "Loading..." or table.concat(bits, "  ·  ")
         view.head.TextColor3 = myRank and THEME.accent or THEME.sub
         view.jump = (myRank and myRank <= PAGES * 100 and math.ceil(myRank / 100)) or (mine[1] and mine[1].page) or nil
 
         local full = rows and #rows >= 100
         view.pageLbl.Text = rows and (#rows > 0 and string.format("#%d - #%d", base + 1, base + #rows) or "No more places")
-            or (d and d.rows == false and "Still being read, try soon" or "Loading...")
+            or (d and d.rows == false and "Still being read, try soon")
+            or (d and d.asked and os.clock() - d.asked > 4 and (view.page == 1
+                and "Page 1 only shows near the board - try page 2 >" or "No answer from the server yet"))
+            or "Loading..."
         view.prev.BackgroundTransparency = view.page > 1 and 0 or 0.75
         view.nxt.BackgroundTransparency = (view.page < PAGES and (rows == nil or full)) and 0 or 0.75
     end
