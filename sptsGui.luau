@@ -743,9 +743,10 @@ local function bestDumbbell(fs)
     if sig ~= Live.lastBellSig then
         Live.lastBellSig = sig
         local nxt = best and DUMBBELLS[best + 1] or DUMBBELLS[1]
-        UI.log(string.format("[farm] dumbbell %s for FS %s (quest %d, %d tiers, %s data)%s", tostring(best or "none"),
+        -- (UI is declared further down, so its log is reached through Live)
+        if Live.uiLog then Live.uiLog(string.format("[farm] dumbbell %s for FS %s (quest %d, %d tiers, %s data)%s", tostring(best or "none"),
             formatNum(fs), qn, #DUMBBELLS, list and "game" or "built-in",
-            nxt and (" - next needs " .. formatNum(nxt)) or ""))
+            nxt and (" - next needs " .. formatNum(nxt)) or "")) end
     end
     return best
 end
@@ -1236,6 +1237,7 @@ local logBuf = {}
 function UI.log(msg)
     table.insert(logBuf, os.date("%H:%M:%S") .. "  " .. tostring(msg))
 end
+Live.uiLog = function(m) UI.log(m) end
 task.spawn(function()
     if type(writefile) ~= "function" then return end
     pcall(function()
