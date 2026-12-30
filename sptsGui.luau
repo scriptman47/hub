@@ -738,6 +738,15 @@ local function bestDumbbell(fs)
         local mq = list and list[i] and list[i].Req and tonumber(list[i].Req.MainQuest) or 0
         if fs >= req and qn >= mq then best = i end
     end
+    -- one line per change, so a wrong pick shows what it was based on
+    local sig = tostring(best) .. "|" .. #DUMBBELLS .. "|" .. tostring(list ~= nil)
+    if sig ~= Live.lastBellSig then
+        Live.lastBellSig = sig
+        local nxt = best and DUMBBELLS[best + 1] or DUMBBELLS[1]
+        UI.log(string.format("[farm] dumbbell %s for FS %s (quest %d, %d tiers, %s data)%s", tostring(best or "none"),
+            formatNum(fs), qn, #DUMBBELLS, list and "game" or "built-in",
+            nxt and (" - next needs " .. formatNum(nxt)) or ""))
+    end
     return best
 end
 
@@ -6521,10 +6530,7 @@ local function farmPlan(key, value)
         margin = 1.001
     end
     if key == "FS" and S.useDumbbell and hasTool("Fist Training2") then
-        local tier
-        for i, req in ipairs(DUMBBELLS) do
-            if value >= req then tier = i end
-        end
+        local tier = bestDumbbell(value)
         if tier then
             return {
                 id = "dumbbell" .. tier, label = "Dumbbell " .. tier, name = "Dumbbell spot",
