@@ -608,7 +608,8 @@ local function bestArea(key, value, margin)
     for _, a in ipairs(TRAINING_BY_KEY[key].areas) do
         -- spots also locked behind something else in the game's data (a quest, a gear trial...)
         local other = not (a.game and d) or Live.areaOtherReqsMet(a.game, d)
-        if a.req and value >= a.req * (margin or 1) and other then best = a end
+        local hot = Live.tooHot and Live.tooHot[a.name]
+        if a.req and value >= a.req * (margin or 1) and other and not hot then best = a end
     end
     return best
 end
@@ -619,6 +620,7 @@ local DUMBBELLS = { 250e12, 30e15, 3e18, 300e18, 35e21, 3.5e24, 400e24 }
 -- The game rebalances its training spots in updates: take each spot's requirement from its
 -- own "Require : X+" sign (NumRaw) and the game's training data, and add spots that are new
 -- (e.g. Psychic areas 13-18 from the December update). Runs before the menus are built.
+Live.tooHot, Live.bigHit = {}, {}
 function Live.syncAreas()
     local cds = Live.gameData()
     local FIELD = { FS = "FistStrength", BT = "BodyToughness", PP = "PsychicPower" }
@@ -6343,7 +6345,12 @@ local function farmPlan(key, value)
             local base = 0
             for i, a in ipairs(cds.BT_Training) do
                 local req = Live.btAreaReq(i, 0)
-                if a.Req and a.Req.BeInPart and req and value >= req * margin and Live.areaOtherReqsMet(a, d) then
+                local nm
+                for _, ar in ipairs(TRAINING_BY_KEY.BT.areas) do
+                    if a.Req and ar.zone and resolvePath(ar.zone) == a.Req.BeInPart then nm = ar.name end
+                end
+                if a.Req and a.Req.BeInPart and req and value >= req * margin and Live.areaOtherReqsMet(a, d)
+                    and not (nm and Live.tooHot[nm]) then
                     base = math.max(base, a.Give or 0)
                 end
             end
@@ -6353,7 +6360,7 @@ local function farmPlan(key, value)
                     local req = Live.btAreaReq(i, c)
                     local gain = (w.GiveMulti or 0) * (w.GiveGrowth or 2) ^ (i - 1)
                     if a.Req and typeof(a.Req.BeInPart) == "Instance" and req and value >= req
-                        and Live.areaOtherReqsMet(a, d) and gain > best then
+                        and Live.areaOtherReqsMet(a, d) and gain > best and not Live.tooHot["chain" .. c .. ":" .. i] then
                         best, bestC, bestI = gain, c, i
                     end
                 end
@@ -6448,8 +6455,29 @@ task.spawn(function()
                 -- BT pools hurt: below the HP threshold hide at the dumbbell spot until ~full, then go back
                 local hum = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
                 local hpPct = (hum and hum.MaxHealth > 0) and (hum.Health / hum.MaxHealth * 100) or 100
+                -- how hard this spot hits: the biggest single drop seen here. A spot that takes 40%+
+                -- in one tick is skipped for the rest of the session (it 2-shots you: half HP
+                -- then dead before the retreat check could react), and with any known hit size it
+                -- leaves early if the next hit could take you to ~0.
+                if (key == "BT" or key == "FSBT") and Farm.arrived and not Farm.healing and hum then
+                    local last = Farm.lastHp
+                    Farm.lastHp = hpPct
+                    if last and last - hpPct > 3 then
+                        Live.bigHit[plan.id] = math.max(Live.bigHit[plan.id] or 0, last - hpPct)
+                        if last - hpPct >= 40 and Farm.deathFactor() <= 1 then
+                            local nm = plan.id:match("^chain") and plan.id or (plan.area and plan.area.name) or plan.id
+                            Live.tooHot[nm] = true
+                            UI.log(string.format("[farm] %s hits for %d%% a tick - skipping it this session", plan.label or nm, math.floor(last - hpPct)))
+                            UI.notify((plan.label or nm) .. " hits too hard - moving to a safer spot")
+                            Farm.planId = nil
+                        end
+                    end
+                else
+                    Farm.lastHp = nil
+                end
+                local nextHit = Live.bigHit[plan.id]
                 if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and Farm.deathFactor() <= 1 then
-                    if not Farm.healing and hpPct < (S.retreatHp or 35) then
+                    if not Farm.healing and (hpPct < (S.retreatHp or 35) or (nextHit and hpPct - nextHit * 1.2 < 8)) then
                         Farm.healing = true
                         Farm.healAt, Farm.healSpot = nil, nil
                     elseif Farm.healing and hpPct >= 95 then
