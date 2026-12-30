@@ -317,6 +317,8 @@ function Live.gameData()
             for _, v in ipairs(list) do
                 if type(v) == "table" and rawget(v, "BT_Training") ~= nil and rawget(v, "StatAbbreviations") ~= nil then
                     Live.cds = v
+                    -- found late (just joined): refresh the spots from it now
+                    if Live.syncAreas then task.defer(pcall, Live.syncAreas) end
                     return v
                 end
             end
@@ -326,7 +328,7 @@ function Live.gameData()
     local mod = mods and mods:FindFirstChild("ClientDataStorage_Module")
     if mod then
         local ok, r = pcall(require, mod)
-        if ok and type(r) == "table" and r.BT_Training then Live.cds = r; return r end
+        if ok and type(r) == "table" and r.BT_Training then Live.cds = r; if Live.syncAreas then task.defer(pcall, Live.syncAreas) end; return r end
     end
     return nil
 end
@@ -6387,20 +6389,10 @@ local function farmPlan(key, value)
             end
         end
     end
-    if key == "BT" and S.useChains and hasTool("BTWeight") and not Live.gameData() then
-        -- fallback without the game's data: wiki table, heaviest chain first
-        for c = #CHAINS, 1, -1 do
-            for i = #CHAINS[c], 1, -1 do
-                if value >= CHAINS[c][i] * margin then
-                    local area = TRAINING_BY_KEY.BT.areas[i]
-                    return {
-                        id = "chain" .. c .. ":" .. area.name, label = "Chain " .. c .. " at " .. area.name,
-                        area = area, name = area.name, cf = areaCFrame(area),
-                        tool = "BTWeight", weight = { "BTWeight_Request", c },
-                    }
-                end
-            end
-        end
+    if key == "BT" and not Live.gameData() then
+        -- Right after joining the game's data isn't there yet, and the old built-in numbers are
+        -- from before the December update (they sent you into pools that killed you). Wait.
+        return { id = "waitdataBT", name = "waiting", label = "Waiting for the game's BT data to load" }
     end
     local area = bestArea(key, value, margin)
     local plan = {
