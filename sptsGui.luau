@@ -6323,9 +6323,9 @@ local function farmPlan(key, value)
     if (key == "BT" or key == "FSBT") and Farm.deathFactor() > 1 then
         margin = 1 / Farm.deathFactor()
     elseif key == "BT" or key == "FSBT" then
-        -- 2% over the requirement before moving up: right at it (16.004Dc vs 16Dc) the game
+        -- 0.1% over the requirement before moving up: right at it (16.004Dc vs 16Dc) the game
         -- still hit like you were under it and killed you in two hits
-        margin = 1.02
+        margin = 1.001
     end
     if key == "FS" and S.useDumbbell and hasTool("Fist Training2") then
         local tier
@@ -6363,7 +6363,7 @@ local function farmPlan(key, value)
                 for i, a in ipairs(cds.BT_Training) do
                     local req = Live.btAreaReq(i, c)
                     local gain = (w.GiveMulti or 0) * (w.GiveGrowth or 2) ^ (i - 1)
-                    if a.Req and typeof(a.Req.BeInPart) == "Instance" and req and value >= req * (Farm.deathFactor() > 1 and 1 or 1.02)
+                    if a.Req and typeof(a.Req.BeInPart) == "Instance" and req and value >= req * (Farm.deathFactor() > 1 and 1 or 1.001)
                         and Live.areaOtherReqsMet(a, d) and gain > best and not (Live.tooHot["chain" .. c .. ":" .. i] and value < Live.tooHot["chain" .. c .. ":" .. i]) then
                         best, bestC, bestI = gain, c, i
                     end
