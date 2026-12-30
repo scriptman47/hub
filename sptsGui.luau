@@ -1878,7 +1878,7 @@ do (function()
         Position = UDim2.fromOffset(26, 0), Size = UDim2.new(1, -30, 1, 0), BackgroundTransparency = 1,
         Text = "", PlaceholderText = "Search...", PlaceholderColor3 = THEME.sub, TextColor3 = THEME.text,
         Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left,
-        ClearTextOnFocus = false, Parent = holder,
+        ClearTextOnFocus = false, Visible = false, Parent = holder,
     })
     local results = create("Frame", {
         AnchorPoint = Vector2.new(0.5, 0), Size = UDim2.fromOffset(360, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -1896,10 +1896,13 @@ do (function()
         TweenService:Create(holder, TweenInfo.new(0.2, Enum.EasingStyle.Quad),
             { Size = UDim2.fromOffset(v and 190 or 26, 26) }):Play()
         if v then
+            box.Visible = true
             box:CaptureFocus()
         else
             box.Text = ""
             results.Visible = false
+            -- hidden while closed, or the start of "Search..." peeks out next to the icon
+            task.delay(0.2, function() if not open then box.Visible = false end end)
         end
     end
     local function textsOf(card)
