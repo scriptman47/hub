@@ -6646,6 +6646,8 @@ task.spawn(function()
                     Farm.arrived = false
                     Farm.meditating = false
                     Farm.weightSent = nil
+                    -- relearn the hit size each time a spot is picked (more BT = smaller hits)
+                    Live.bigHit[plan.id] = nil
                     Guide.clear()
                     stowOtherTools(plan.tool)
                 end
@@ -6675,7 +6677,7 @@ task.spawn(function()
                 end
                 local nextHit = Live.bigHit[plan.id]
                 if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and Farm.deathFactor() <= 1 then
-                    if not Farm.healing and (hpPct < (S.retreatHp or 35) or (nextHit and hpPct - nextHit * 1.2 < 8)) then
+                    if not Farm.healing and (hpPct < (S.retreatHp or 35) or (nextHit and hpPct < 95 and hpPct - nextHit * 1.2 < 8)) then
                         Farm.healing = true
                         Farm.healAt, Farm.healSpot = nil, nil
                     elseif Farm.healing and hpPct >= 95 then
