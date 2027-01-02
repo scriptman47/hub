@@ -6739,6 +6739,11 @@ end
 --   tool     tool to equip, click = keep clicking it, once = click once (meditate)
 --   weight   { remote, number } sent once after equipping (dumbbell / chain number)
 local function farmPlan(key, value)
+    if Farm.questNpc then
+        -- the NPC farm is doing a main-quest kill task; nothing else runs (it used to be checked
+        -- after the dumbbell / chain plans, so those kept going)
+        return { id = "questnpc", name = "quest NPCs", label = Farm.questNpc }
+    end
     if key == "FSBT" then
         -- The wiki notes that lifting a dumbbell while standing in a BT pool trains BOTH stats:
         -- stand in the best pool your BT allows (no chain, it's a tool) and punch / lift there.
@@ -6833,10 +6838,6 @@ local function farmPlan(key, value)
                 }
             end
         end
-    end
-    if Farm.questNpc then
-        -- the NPC farm is doing a main-quest kill task; stay put and let it
-        return { id = "questnpc", name = "quest NPCs", label = Farm.questNpc }
     end
     if key == "BT" and not Live.gameData() then
         -- Right after joining the game's data isn't there yet, and the old built-in numbers are
