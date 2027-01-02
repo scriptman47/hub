@@ -4102,8 +4102,8 @@ do (function()
 end)() end
 
 -- ===== Leaderboards =====
--- The game's boards (10 pages of 100 = #1-#1000 each), asked from the server the same way the
--- board's own < > buttons do (BoardPage_Request). You, your squad and your friends are
+-- The game's boards (10 pages of 100 = #1-#1000 each): page 1 read off the board itself, pages
+-- 2-10 asked from the server the same way the board's own < > buttons do (BoardPage_Request). You, your squad and your friends are
 -- highlighted, anyone in this server gets a dot, and your own place on each board comes from
 -- the server too (BoardPlaces), even past #1000.
 do (function()
@@ -4116,8 +4116,14 @@ do (function()
         { key = "PP", title = "Psychic Power", unit = "PP", part = "PsychicPowerLeaderBoardPart" },
         { key = "Hero", title = "Superheroes (REP)", unit = "REP", part = "SuperHeroREPLeaderBoardPart" },
         { key = "Villain", title = "Supervillains (REP)", unit = "REP", neg = true, part = "SuperVillainREPLeaderBoardPart" },
-        { key = "F2P_TP", title = "True Grinders (TP)", unit = "TP", part = "TrueGrindersLeaderBoardPart", list = "TP" },
+        -- the back of the True Grinders board: Free To Play, one list per stat (server keys F2P_TP..)
+        { key = "F2P_TP", title = "Free To Play", unit = "TP", part = "FreeToPlayLeaderBoardPart", list = "TP",
+            tabs = { "TP", "FS", "BT", "PP" }, tab = 1 },
+        -- time spent training; only its top 100 is shown (on the board itself)
+        { key = "TG", title = "True Grinders (time)", unit = "", part = "TrueGrindersLeaderBoardPart",
+            onePage = true, textScore = true },
     }
+    local SHORT = { F2P_TP = "F2P TP", F2P_FS = "F2P FS", F2P_BT = "F2P BT", F2P_PP = "F2P PP", TG = "TG" }
     local PAGES = 10
     local COL = {
         you = THEME.accent, squad = Color3.fromRGB(90, 170, 255), friend = Color3.fromRGB(110, 225, 130),
@@ -4125,18 +4131,29 @@ do (function()
     local data, places = {}, {}     -- data[key][page] = { rows = {{name, value}...}, at = clock }
     -- name -> "#12 TP · #340 FS" across every loaded page (used by the Sense tags)
     local index, indexAt = {}, -1e9
+    local readBoardPart
     function Live.lbFind(name)
         if not name then return nil end
         if os.clock() - indexAt > 10 then
             indexAt = os.clock()
             local best = {}
+            local function note(n, key, rank)
+                n = string.lower(tostring(n))
+                best[n] = best[n] or {}
+                if not best[n][key] or rank < best[n][key] then best[n][key] = rank end
+            end
+            -- page 1 of every board (and every Free To Play list) straight off the boards
+            for _, b in ipairs(BOARDS) do
+                for _, t in ipairs(b.tabs or { false }) do
+                    local key = t and ("F2P_" .. t) or b.key
+                    local rows = readBoardPart({ part = b.part, list = t or nil, textScore = b.textScore })
+                    for i, r in ipairs(rows or {}) do note(r[1], key, i) end
+                end
+            end
             for key, pages in pairs(data) do
                 for p, d in pairs(pages) do
                     for i, r in ipairs(type(d.rows) == "table" and d.rows or {}) do
-                        local n = string.lower(tostring(r[1]))
-                        best[n] = best[n] or {}
-                        local rank = (p - 1) * 100 + i
-                        if not best[n][key] or rank < best[n][key] then best[n][key] = rank end
+                        note(r[1], key, (p - 1) * 100 + i)
                     end
                 end
             end
@@ -4147,7 +4164,7 @@ do (function()
                 table.sort(t, function(x, y) return x[2] < y[2] end)
                 local bits = {}
                 for i = 1, math.min(#t, 3) do
-                    table.insert(bits, "#" .. t[i][2] .. " " .. (t[i][1] == "F2P_TP" and "TG" or t[i][1]))
+                    table.insert(bits, "#" .. t[i][2] .. " " .. (SHORT[t[i][1]] or t[i][1]))
                 end
                 index[n] = table.concat(bits, " · ")
             end
@@ -4180,15 +4197,15 @@ do (function()
         end
         return set
     end
-    -- page 1 is also on the physical board, used if the server doesn't answer for page 1
-    local function readBoardPart(b)
+    -- page 1 only exists on the physical board (the server answers pages 2-10); the boards are
+    -- loaded wherever you are on the map
+    function readBoardPart(b)
         local lb = workspace:FindFirstChild("Leaderboards")
         local part = b.part and lb and lb:FindFirstChild(b.part)
         local gui = part and part:FindFirstChild("SurfaceGui")
         local sf = gui and gui:FindFirstChild("ScrollingFrame")
         if gui and b.list then
-            -- True Grinders keeps one list per tab, marked with a FreeList attribute
-            sf = nil
+            -- Free To Play keeps one list per stat, marked with a FreeList attribute
             for _, ch in ipairs(gui:GetChildren()) do
                 if ch:GetAttribute("FreeList") == b.list then sf = ch break end
             end
@@ -4199,7 +4216,7 @@ do (function()
             local n, s = sf:FindFirstChild("Name" .. i, true), sf:FindFirstChild("Score" .. i, true)
             if not (n and s) or n.Text == "" then break end
             local who = string.match(n.Text, "^%s*%d+%)%s*(.-)%s*$") or n.Text
-            rows[i] = { who, tonumber(s:GetAttribute("NumRaw")) or parseStat(s.Text) or 0 }
+            rows[i] = { who, tonumber(s:GetAttribute("NumRaw")) or parseStat(s.Text) or 0, b.textScore and s.Text or nil }
         end
         return #rows > 0 and rows or nil
     end
@@ -4208,6 +4225,7 @@ do (function()
     local repaint
     local lastAsk = 0
     local function ask(key, page)
+        if page < 2 then return end
         local d = data[key] and data[key][page]
         if d and d.asked and os.clock() - d.asked < 3 then return end
         local wait = 0.7 - (os.clock() - lastAsk)
@@ -4230,7 +4248,7 @@ do (function()
             if v and repaint then task.defer(pcall, repaint, v) end
         elseif msg[1] == "BoardPlaces" then
             local t = {}
-            for k, n in string.gmatch(tostring(msg[2] or ""), "(%w+):(%d+)") do t[k] = tonumber(n) end
+            for k, n in string.gmatch(tostring(msg[2] or ""), "([%w_]+):(%d+)") do t[k] = tonumber(n) end
             places = t
             for _, v in pairs(views) do task.defer(pcall, repaint, v) end
         end
@@ -4247,7 +4265,7 @@ do (function()
         local c = Card(sec, b.title)
         local f = itemBase(c, ITEM_H * 4 + ITEM_PAD * 3)
         f.AutoButtonColor = false
-        local head = create("TextButton", { Position = UDim2.fromOffset(10, 3), Size = UDim2.new(1, -20, 0, 15),
+        local head = create("TextButton", { Position = UDim2.fromOffset(10, 3), Size = UDim2.new(1, b.tabs and -64 or -20, 0, 15),
             BackgroundTransparency = 1, Text = "Loading...", Font = Enum.Font.GothamMedium, TextSize = 11,
             TextColor3 = THEME.sub, TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
             AutoButtonColor = false, Parent = f })
@@ -4266,13 +4284,30 @@ do (function()
         local v = { b = b, card = c, head = head, sf = sf, rows = {}, page = 1, pageLbl = pageLbl, prev = prev, nxt = nxt }
         views[b.key] = v
         local function go(p)
-            p = math.clamp(p, 1, PAGES)
+            p = math.clamp(p, 1, b.onePage and 1 or PAGES)
             if p == v.page then return end
             v.page = p
             sf.CanvasPosition = Vector2.new()
             pcall(repaint, v)
             local d = data[b.key] and data[b.key][p]
-            if not (d and d.rows and os.clock() - (d.at or 0) < 120) then task.spawn(ask, b.key, p) end
+            if p > 1 and not (d and d.rows and os.clock() - (d.at or 0) < 120) then task.spawn(ask, b.key, p) end
+        end
+        if b.tabs then
+            -- switch between the Free To Play lists
+            local tabBtn = create("TextButton", { AnchorPoint = Vector2.new(1, 0), Position = UDim2.new(1, -6, 0, 2),
+                Size = UDim2.fromOffset(48, 16), BackgroundColor3 = THEME.accent, Text = b.tabs[b.tab] .. " \u{25B8}",
+                Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = Color3.fromRGB(20, 20, 20), Parent = f }, { corner(5) })
+            tabBtn.MouseButton1Click:Connect(function()
+                views[b.key] = nil
+                b.tab = b.tab % #b.tabs + 1
+                local t = b.tabs[b.tab]
+                b.key, b.list, b.unit = "F2P_" .. t, t, t
+                views[b.key] = v
+                tabBtn.Text = t .. " \u{25B8}"
+                v.page = 1
+                sf.CanvasPosition = Vector2.new()
+                pcall(repaint, v)
+            end)
         end
         prev.MouseButton1Click:Connect(function() go(v.page - 1) end)
         nxt.MouseButton1Click:Connect(function() go(v.page + 1) end)
@@ -4296,10 +4331,10 @@ do (function()
         -- everyone of yours across every loaded page, for the top line
         local mine, myRank = {}, places[b.key]
         local pagesLoaded = 0
-        for p = 1, PAGES do
+        for p = 1, b.onePage and 1 or PAGES do
             local d = data[b.key] and data[b.key][p]
             local rows = d and d.rows
-            if p == 1 and not rows then rows = readBoardPart(b) end
+            if p == 1 then rows = readBoardPart(b) end
             if rows then
                 pagesLoaded += 1
                 for i, r in ipairs(rows) do
@@ -4313,7 +4348,7 @@ do (function()
         -- this page
         local d = data[b.key] and data[b.key][view.page]
         local rows = d and d.rows
-        if view.page == 1 and not rows then rows = readBoardPart(b) end
+        if view.page == 1 then rows = readBoardPart(b) end
         local base = (view.page - 1) * 100
         for i, r in ipairs(rows or {}) do
             local row = view.rows[i]
@@ -4337,7 +4372,7 @@ do (function()
             row.who.Text = (here[n] and "\u{25CF} " or "") .. name .. (tag and tag ~= "you" and ("  (" .. tag .. ")") or "")
             row.who.TextColor3 = tag and COL[tag] or THEME.text
             row.who.Font = tag and Enum.Font.GothamBold or Enum.Font.GothamMedium
-            row.score.Text = (b.neg and "-" or "") .. formatNum(val) .. " " .. b.unit
+            row.score.Text = r[3] or ((b.neg and "-" or "") .. formatNum(val) .. " " .. b.unit)
             row.f.BackgroundColor3 = tag and COL[tag] or THEME.item
             row.f.BackgroundTransparency = tag and 0.82 or 1
         end
@@ -4353,11 +4388,11 @@ do (function()
         local full = rows and #rows >= 100
         view.pageLbl.Text = rows and (#rows > 0 and string.format("#%d - #%d", base + 1, base + #rows) or "No more places")
             or (d and d.rows == false and "Still being read, try soon")
-            or (d and d.asked and os.clock() - d.asked > 4 and (view.page == 1
-                and "Page 1 only shows near the board - try page 2 >" or "No answer from the server yet"))
+            or (view.page == 1 and "Board not loaded yet")
+            or (d and d.asked and os.clock() - d.asked > 4 and "No answer from the server yet")
             or "Loading..."
         view.prev.BackgroundTransparency = view.page > 1 and 0 or 0.75
-        view.nxt.BackgroundTransparency = (view.page < PAGES and (rows == nil or full)) and 0 or 0.75
+        view.nxt.BackgroundTransparency = (not b.onePage and view.page < PAGES and (rows == nil or full)) and 0 or 0.75
     end
 
     -- Fetch every page of every board once (spaced out), then refresh every 15 minutes.
@@ -4368,16 +4403,24 @@ do (function()
             loadFriends()
             pcall(fire, "ChatTagBoard_Request", "Tell")   -- your own place on each board
             for _, b in ipairs(BOARDS) do
-                for p = 1, PAGES do
-                    if S.Unloaded then return end
-                    ask(b.key, p)
-                    local t0 = os.clock()
-                    repeat task.wait(0.2) until (data[b.key][p].at or 0) >= data[b.key][p].asked or os.clock() - t0 > 4
-                    local rows = data[b.key][p].rows
-                    if rows and #rows < 100 then break end
+                if not b.onePage then
+                    for _, t in ipairs(b.tabs or { false }) do
+                        local key = t and ("F2P_" .. t) or b.key
+                        for p = 2, PAGES do
+                            if S.Unloaded then return end
+                            ask(key, p)
+                            local t0 = os.clock()
+                            repeat task.wait(0.2) until (data[key][p].at or 0) >= data[key][p].asked or os.clock() - t0 > 4
+                            local rows = data[key][p].rows
+                            if rows and #rows < 100 then break end
+                        end
+                    end
                 end
-                local ok, err = pcall(repaint, views[b.key])
-                if not ok then UI.log("[leaderboards] " .. tostring(err)) end
+                local v = views[b.key]
+                if v then
+                    local ok, err = pcall(repaint, v)
+                    if not ok then UI.log("[leaderboards] " .. tostring(err)) end
+                end
             end
             for _ = 1, 90 do
                 if S.Unloaded then return end
