@@ -3482,12 +3482,13 @@ local NPC_SPOTS = {
     [8] = V3(845, 248, -2526),    -- (alt, all 3 spawns ahead: inside the volcanic spire, 980, 248, -2608)
     [9] = V3(-2227, 246, -1670),  -- inside the north rock wall, in line with both spawns
     [10] = V3(-1720, 244, -1871), -- Overlord: inside the wall
+    [101] = V3(67, 247, 1378),    -- Krampus (Christmas event): middle of its 14 spawns
 }
 
 local function ParseAreaCode(spawnInstance)
     local attrNum = spawnInstance:GetAttribute("Area") or spawnInstance:GetAttribute("AreaNumber")
     local n = tonumber(attrNum) or tonumber(string.match(tostring(spawnInstance.Name), "%d+"))
-    if n and n >= 1 and n <= 11 then return n end
+    if n and ((n >= 1 and n <= 11) or n == 101) then return n end
     return nil
 end
 
@@ -3925,6 +3926,10 @@ do (function()
     local c = Card(secDied, "Squad Skills")
     Toggle(c, { title = "Turn Power Sense on after joining", default = true, flag = "senseAuto",
         callback = function(v) S.senseAuto = v end })
+    Toggle(c, { title = "Leaderboard places under Sense names", default = true, flag = "senseLb",
+        callback = function(v) S.senseLb = v end })
+    Toggle(c, { title = "Show players Sense can't (red)", default = false, flag = "senseRed",
+        callback = function(v) S.senseRed = v end })
     local lbl = Label(c, { text = "Waiting for the game...", color = THEME.sub, size = 10, wrap = true, height = 30 })
     local has, on, guarding, guardedBy = nil, nil, nil, nil
     local function show()
@@ -3970,6 +3975,132 @@ do (function()
     end)
 end)() end
 
+-- Sense extras: leaderboard places under the game's blue Sense names, and everyone Sense doesn't
+-- show (too strong for it) drawn the same way in red.
+do (function()
+    local RED = Color3.fromRGB(255, 75, 75)
+    local folder = Instance.new("Folder")
+    folder.Name = "SPTS_SenseRed"
+    folder.Parent = workspace
+    local gui = create("ScreenGui", { Name = "SPTS_SenseRed", ResetOnSpawn = false, IgnoreGuiInset = true,
+        DisplayOrder = -19, Parent = player:WaitForChild("PlayerGui") })
+    table.insert(Connections, { Disconnect = function() folder:Destroy() gui:Destroy() end })
+    local red = {} -- [player] = { tag, sub, light }
+    local function byDisplay(dn)
+        for _, p in ipairs(Players:GetPlayers()) do
+            if p.DisplayName == dn then return p end
+        end
+    end
+    local function places(p)
+        return p and (Live.lbFind and (Live.lbFind(p.Name) or Live.lbFind(p.DisplayName))) or nil
+    end
+    local function dropRed(p)
+        local r = red[p]
+        if not r then return end
+        pcall(function() r.tag:Destroy() end)
+        if r.light then pcall(function() r.light:Destroy() end) end
+        red[p] = nil
+    end
+    track(Players.PlayerRemoving:Connect(dropRed))
+
+    -- names follow their player on screen (same rules as the game's: only past 60 studs)
+    track(RunService.RenderStepped:Connect(function()
+        local cam = workspace.CurrentCamera
+        if not cam or next(red) == nil then return end
+        for p, r in pairs(red) do
+            local hrp = p.Character and p.Character:FindFirstChild("HumanoidRootPart")
+            if hrp and (hrp.Position - cam.CFrame.Position).Magnitude > 60 then
+                local v, on = cam:WorldToViewportPoint(hrp.Position + Vector3.new(0, 5, 0))
+                r.tag.Visible = on
+                r.tag.Position = UDim2.fromOffset(v.X, v.Y)
+            else
+                r.tag.Visible = false
+            end
+        end
+    end))
+
+    task.spawn(function()
+        while not S.Unloaded do
+            task.wait(0.5)
+            pcall(function()
+                local cam = workspace.CurrentCamera
+                local h = math.clamp((cam and cam.ViewportSize.Y or 720) * 0.034, 16, 40)
+                -- 1) places under the game's own Sense tags
+                local names = player.PlayerGui:FindFirstChild("PowerSense_Names")
+                for _, tag in ipairs(names and names:GetChildren() or {}) do
+                    if tag:IsA("TextLabel") then
+                        local sub = tag:FindFirstChild("SPTS_Places")
+                        local txt = S.senseLb ~= false and places(byDisplay(tag.Text)) or nil
+                        if txt and not sub then
+                            sub = create("TextLabel", { Name = "SPTS_Places", AnchorPoint = Vector2.new(0.5, 0),
+                                Position = UDim2.new(0.5, 0, 1, 0), Size = UDim2.new(1, 0, 0.55, 0),
+                                BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextScaled = true,
+                                TextColor3 = Color3.fromRGB(255, 215, 90), TextStrokeTransparency = 0.3, Parent = tag })
+                        end
+                        if sub then
+                            sub.Visible = txt ~= nil
+                            sub.Text = txt or ""
+                            sub.TextTransparency = tag.TextTransparency
+                        end
+                    end
+                end
+                -- 2) red for everyone the game isn't already highlighting
+                local sensed = {}
+                local local_ = workspace:FindFirstChild("PowerSense_Local")
+                for _, hl in ipairs(local_ and local_:GetChildren() or {}) do
+                    if hl:IsA("Highlight") and hl.Adornee then sensed[hl.Adornee] = true end
+                end
+                for _, tag in ipairs(names and names:GetChildren() or {}) do
+                    local p = tag:IsA("TextLabel") and byDisplay(tag.Text)
+                    if p and p.Character then sensed[p.Character] = true end
+                end
+                local list = {}
+                for _, p in ipairs(Players:GetPlayers()) do
+                    local ch = p.Character
+                    local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+                    if S.senseRed and p ~= player and hrp and not sensed[ch] then
+                        table.insert(list, { p, (cam and (hrp.Position - cam.CFrame.Position).Magnitude) or 0 })
+                    else
+                        dropRed(p)
+                    end
+                end
+                table.sort(list, function(x, y) return x[2] < y[2] end)
+                for i, e in ipairs(list) do
+                    local p = e[1]
+                    local r = red[p]
+                    if not r then
+                        local tag = create("TextLabel", { Name = "SenseRed_Tag", AnchorPoint = Vector2.new(0.5, 1),
+                            BackgroundTransparency = 1, Font = Enum.Font.FredokaOne, Text = p.DisplayName,
+                            TextColor3 = RED, TextScaled = true, TextStrokeColor3 = Color3.fromRGB(44, 6, 6),
+                            TextStrokeTransparency = 0, Visible = false, Parent = gui })
+                        local sub = create("TextLabel", { AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 1, 0),
+                            Size = UDim2.new(1, 0, 0.55, 0), BackgroundTransparency = 1, Font = Enum.Font.GothamBold,
+                            TextScaled = true, TextColor3 = Color3.fromRGB(255, 215, 90), TextStrokeTransparency = 0.3,
+                            Text = "", Parent = tag })
+                        r = { tag = tag, sub = sub }
+                        red[p] = r
+                    end
+                    r.tag.Size = UDim2.fromOffset(h * 8, h)
+                    local txt = S.senseLb ~= false and places(p) or nil
+                    r.sub.Text, r.sub.Visible = txt or "", txt ~= nil
+                    -- Roblox draws at most 31 highlights; the game uses up to 20, so the 10 nearest get one
+                    if i <= 10 then
+                        if not r.light or r.light.Adornee ~= p.Character then
+                            if r.light then r.light:Destroy() end
+                            r.light = create("Highlight", { Name = "SenseRed_Light", Adornee = p.Character,
+                                DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, FillColor = RED, OutlineColor = RED,
+                                FillTransparency = 0.6, OutlineTransparency = 0.1, Parent = folder })
+                        end
+                    elseif r.light then
+                        r.light:Destroy()
+                        r.light = nil
+                    end
+                end
+            end)
+        end
+    end)
+end)() end
+
 -- ===== Leaderboards =====
 -- The game's boards (10 pages of 100 = #1-#1000 each), asked from the server the same way the
 -- board's own < > buttons do (BoardPage_Request). You, your squad and your friends are
@@ -3992,6 +4123,37 @@ do (function()
         you = THEME.accent, squad = Color3.fromRGB(90, 170, 255), friend = Color3.fromRGB(110, 225, 130),
     }
     local data, places = {}, {}     -- data[key][page] = { rows = {{name, value}...}, at = clock }
+    -- name -> "#12 TP · #340 FS" across every loaded page (used by the Sense tags)
+    local index, indexAt = {}, -1e9
+    function Live.lbFind(name)
+        if not name then return nil end
+        if os.clock() - indexAt > 10 then
+            indexAt = os.clock()
+            local best = {}
+            for key, pages in pairs(data) do
+                for p, d in pairs(pages) do
+                    for i, r in ipairs(type(d.rows) == "table" and d.rows or {}) do
+                        local n = string.lower(tostring(r[1]))
+                        best[n] = best[n] or {}
+                        local rank = (p - 1) * 100 + i
+                        if not best[n][key] or rank < best[n][key] then best[n][key] = rank end
+                    end
+                end
+            end
+            index = {}
+            for n, ks in pairs(best) do
+                local t = {}
+                for key, rank in pairs(ks) do table.insert(t, { key, rank }) end
+                table.sort(t, function(x, y) return x[2] < y[2] end)
+                local bits = {}
+                for i = 1, math.min(#t, 3) do
+                    table.insert(bits, "#" .. t[i][2] .. " " .. (t[i][1] == "F2P_TP" and "TG" or t[i][1]))
+                end
+                index[n] = table.concat(bits, " · ")
+            end
+        end
+        return index[string.lower(name)]
+    end
     local friends, friendsAt = {}, -1e9
     local function loadFriends()
         if os.clock() - friendsAt < 300 then return end
@@ -4466,6 +4628,17 @@ do (function()
             placeholder = tostring(n),
             button = "Farm", activeButton = "Stop",
             callback = function() setNpcArea(n) end,
+        })
+    end
+    -- limited-time event area: the most spawns of any area, handy for the NPC daily / weekly quests
+    if MonsterSpawnsFolder:FindFirstChild("101") then
+        npcButtons[101] = Showcase(secNpc, {
+            title = "Krampus (Christmas)",
+            header = "NPC Area  Christmas event",
+            sub = "14 spawns - best for NPC kill quests",
+            placeholder = "101",
+            button = "Farm", activeButton = "Stop",
+            callback = function() setNpcArea(101) end,
         })
     end
 end)() end
@@ -6427,6 +6600,33 @@ local function mainQuestStat()
     return fallback, fallbackMax
 end
 UI.mainQuestStat = mainQuestStat
+-- a main-quest "Defeat <NPC>" task that isn't done yet -> that NPC's area (matched by the name on
+-- its spawn sign), plus a status line
+function Live.questMonsterArea()
+    local pg = player:FindFirstChild("PlayerGui")
+    local sg = pg and pg:FindFirstChild("ScreenGui")
+    local qf = sg and sg:FindFirstChild("MainQuestFrame")
+    for _, f in ipairs(qf and qf:GetChildren() or {}) do
+        local q, prog = f:FindFirstChild("QuestTxt"), f:FindFirstChild("ProgTxt")
+        if string.match(f.Name, "^MaxFrame%d+$") and q and prog and q:IsA("TextLabel") and prog:IsA("TextLabel") then
+            local who = string.match(q.Text, "^[Dd]efeat%s+(.-)%s*$")
+            local a, b = string.match(prog.Text, "^(.-)/(.*)$")
+            local cur, max = parseStat(a or ""), parseStat(b or "")
+            if who and cur and max and cur < max then
+                local want = string.lower(who):gsub("s$", "")
+                for _, folder in ipairs(MonsterSpawnsFolder:GetChildren()) do
+                    local area = tonumber(folder.Name)
+                    local name = area and npcAreaInfo(area)
+                    if name and string.lower(name):gsub("s$", "") == want then
+                        return area, string.format("Main quest: defeat %s (%s / %s) - NPC farm on area %d",
+                            who, formatNum(cur), formatNum(max), area)
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
 -- every unfinished training task on the main quest: { stat, cur, max }
 UI.mainQuestTasks = function()
     local pg = player:FindFirstChild("PlayerGui")
@@ -6591,6 +6791,10 @@ local function farmPlan(key, value)
             end
         end
     end
+    if Farm.questNpc then
+        -- the NPC farm is doing a main-quest kill task; stay put and let it
+        return { id = "questnpc", name = "quest NPCs", label = Farm.questNpc }
+    end
     if key == "BT" and not Live.gameData() then
         -- Right after joining the game's data isn't there yet, and the old built-in numbers are
         -- from before the December update (they sent you into pools that killed you). Wait.
@@ -6629,6 +6833,21 @@ task.spawn(function()
                 local q = mainQuestStat()
                 if q then statName = q end
             end
+            -- a "Defeat <NPC>" main-quest task: hand over to the NPC farm on that area until it's done
+            local qa, qtxt = nil, nil
+            if S.questTrain then qa, qtxt = Live.questMonsterArea() end
+            if qa then
+                if S.npcArea ~= qa then
+                    setNpcArea(qa)
+                    Live.questNpcOn = qa
+                    UI.log("[farm] " .. qtxt)
+                end
+            elseif Live.questNpcOn then
+                if S.npcArea == Live.questNpcOn then setNpcArea(Live.questNpcOn) end -- (same area = stop)
+                Live.questNpcOn = nil
+                UI.log("[farm] main-quest NPCs done - back to training")
+            end
+            Farm.questNpc = qa and qtxt or nil
             local key = STAT_KEY_BY_NAME[statName]
             Farm.trainKey = key
             Live.trainKey = key
@@ -6676,7 +6895,7 @@ task.spawn(function()
                     Farm.lastHp = nil
                 end
                 local nextHit = Live.bigHit[plan.id]
-                if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and Farm.deathFactor() <= 1 then
+                if (key == "BT" or key == "FSBT") and FS_DUMBBELL_SPOT and Farm.deathFactor() <= 1 and plan.id ~= "questnpc" then
                     if not Farm.healing and (hpPct < (S.retreatHp or 35) or (nextHit and hpPct < 95 and hpPct - nextHit * 1.2 < 8)) then
                         Farm.healing = true
                         Farm.healAt, Farm.healSpot = nil, nil
@@ -7268,7 +7487,7 @@ end
 function Live.vipActive()
     local d = plrData()
     local v = d and d.Inventory and d.Inventory.Vip
-    if type(v) == "table" and (tonumber(v.TimeLeft) or 0) > 0 then return true end
+    if type(v) == "table" and ((tonumber(v.TimeLeft) or 0) > 0 or v.HaveVip == true) then return true end
     -- the game also marks the quest headers "VIP x2" while it's on
     local sg = player.PlayerGui:FindFirstChild("ScreenGui")
     for _, n in ipairs({ "MainQuestFrame", "DailyQuestFrame", "WeeklyQuestFrame", "SpecialQuestFrame" }) do
@@ -7319,7 +7538,43 @@ end
 
 -- A page we already clicked is skipped until its state changes (claimed, new quest, daily reset...)
 local skipState = {}
+-- Daily / weekly quests straight from the game's data: a quest is ready when its progress has
+-- reached its target and it isn't claimed yet; claimed with the same message the Claim button sends.
+local LIST_KIND = { DailyQuestFrame = { "DailyQuest", "DLQ" }, WeeklyQuestFrame = { "WeeklyQuest", "WLQ" } }
+local function readyListQuests(frameName)
+    local k = LIST_KIND[frameName]
+    local cds, d = Live.gameData(), plrData()
+    local info = cds and cds.DailyandWeekliQuest_INFO
+    local qd = d and d.QuestData and d.QuestData[k and k[1] or ""]
+    if not (k and type(info) == "table" and type(qd) == "table") then return nil end
+    local ready = {}
+    for _, cat in pairs(info) do
+        for i2, q in pairs(type(cat) == "table" and cat[k[1]] or {}) do
+            local st = qd[i2]
+            if type(st) == "table" and st.Claim == false and type(q) == "table"
+                and (tonumber(st.Progress) or 0) >= (tonumber(q.req) or math.huge) then
+                table.insert(ready, { id = i2, title = q.title, st = st })
+            end
+        end
+    end
+    return ready
+end
+Live.readyListQuests = readyListQuests
 local function claimListQuests(frameName, label)
+    local ready = readyListQuests(frameName)
+    if ready then
+        for _, r in ipairs(ready) do
+            fire(LIST_KIND[frameName][2], r.id, "Claim")
+            r.st.Claim = true -- the game's own button marks it the same way
+            UI.log(string.format("[quests] claimed %s quest %s%s", label, tostring(r.id), r.title and (" (" .. r.title .. ")") or ""))
+            task.wait(0.4)
+        end
+        if #ready > 0 then
+            UI.notify(string.format("Claimed %d %s quest%s", #ready, label, #ready == 1 and "" or "s"))
+        end
+        return
+    end
+    -- no data yet: fall back to pressing the buttons
     local tried = {}
     for _, f in ipairs(questFrames(frameName)) do
         local btn = f:FindFirstChild("ClaimBtn")
@@ -7472,8 +7727,13 @@ task.spawn(function()
             for frameName, on in pairs({ DailyQuestFrame = S.questDaily, WeeklyQuestFrame = S.questWeekly,
                 MainQuestFrame = S.questMain, SpecialQuestFrame = S.questSpecial }) do
                 if on and not ready then
-                    for _, f in ipairs(questFrames(frameName)) do
-                        if questReady(f) then ready = true break end
+                    local r = Live.readyListQuests(frameName)
+                    if r then
+                        ready = #r > 0
+                    else
+                        for _, f in ipairs(questFrames(frameName)) do
+                            if questReady(f) then ready = true break end
+                        end
                     end
                 end
             end
