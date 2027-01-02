@@ -6643,6 +6643,16 @@ local function mainQuestStat()
     return fallback, fallbackMax
 end
 UI.mainQuestStat = mainQuestStat
+-- the stat farm started the NPC farm for a main-quest task: turning the stat farm off stops it too
+task.spawn(function()
+    while not S.Unloaded do
+        task.wait(0.5)
+        if Live.questNpcOn and not S.farmOn then
+            if S.npcArea == Live.questNpcOn then setNpcArea(Live.questNpcOn) end -- (same area = stop)
+            Live.questNpcOn, Farm.questNpc = nil, nil
+        end
+    end
+end)
 -- a main-quest "Defeat <NPC>" task that isn't done yet -> that NPC's area (matched by the name on
 -- its spawn sign), plus a status line
 function Live.questMonsterArea()
