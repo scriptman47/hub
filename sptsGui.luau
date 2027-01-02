@@ -6656,6 +6656,12 @@ function Live.questMonsterArea()
             local a, b = string.match(prog.Text, "^(.-)/(.*)$")
             local cur, max = parseStat(a or ""), parseStat(b or "")
             if who and cur and max and cur < max then
+                -- any NPC counts for it, so use the event area (most spawns) while it's there
+                if MonsterSpawnsFolder:FindFirstChild("101") and not string.find(string.lower(who), "hero")
+                    and not string.find(string.lower(who), "villain") then
+                    return 101, string.format("Main quest: defeat %s (%s / %s) - any NPC counts, farming Krampus",
+                        who, formatNum(cur), formatNum(max))
+                end
                 local want = string.lower(who):gsub("s$", "")
                 for _, folder in ipairs(MonsterSpawnsFolder:GetChildren()) do
                     local area = tonumber(folder.Name)
